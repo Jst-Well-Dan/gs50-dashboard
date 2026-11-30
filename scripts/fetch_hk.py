@@ -81,9 +81,9 @@ def quote(codes):
 
 
 def kline_tushare(code, end_day, bars=400, max_seg=3):
-    """主源：tushare hk_daily，返回 DataFrame[date, close(复权), amount_yi]
+    """主源：tushare hk_daily（官方端点），返回 DataFrame[date, close(复权), amount_yi]
 
-    代理单次区间 ≈1 年上限 → 分段往回拉。未复权价 + 除净口径的 pct_chg →
+    单次区间 ≈1 年上限 → 分段往回拉。未复权价 + 除净口径的 pct_chg →
     复权序列 = pct_chg 累乘，最后对齐到最新收盘价（前复权）。
     """
     try:

@@ -94,7 +94,7 @@ jobs:
           for u in \
             "http://www.tdx.com.cn/products/data/data/g4day/$(TZ=Asia/Shanghai date +%Y%m%d).zip" \
             "https://qt.gtimg.cn/q=sh600519" \
-            "https://tl.kaixin8.top/tushare/sdk" ; do
+            "https://api.waditu.com" ; do
             code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "$u" || echo "ERR")
             echo "$code  $u"
           done
@@ -117,8 +117,7 @@ jobs:
       - name: 抓数 + 出页面
         if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.run == 'true'
         env:
-          TUSHARE_KEY: ${{ secrets.TUSHARE_KEY }}
-          # 镜像端点是共享池，会整段 SSL EOF / 池子耗尽；dbquotes 徒官方端点兵底（见 theme_data.db_quotes）
+          # 镜像端点已停用（key 过期），只剩官方 token 一把
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
           # 手工触发可指定数据日；定时触发用 gate 挑出来的「最晚一个缺页的已发布日」
           DAY: ${{ inputs.day || steps.gate.outputs.day }}

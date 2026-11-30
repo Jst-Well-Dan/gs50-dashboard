@@ -3,7 +3,7 @@
     python scripts/run_daily.py                  # 抓今天 → 出页面（今天没盘后包就出最近一个交易日）
     python scripts/run_daily.py 20261029         # 指定数据日
     python scripts/run_daily.py --rebuild        # 不抓数，只用已有 data/ 重建页面 + 归档
-    python scripts/run_daily.py --no-consensus   # 跳过 A 股卖方共识（慢，最多几分钟；页面复用最近一版）
+    python scripts/run_daily.py --no-consensus   # 跳过 A 股共识这一步（页面复用 consensus/ 里最近一版）
     python scripts/run_daily.py --no-hk          # 跳过港股（港股休市或想快一点）
     python scripts/run_daily.py --no-backfill    # 不补历史日（只出今天这一页 + 归档）
     python scripts/run_daily.py --require-today  # 今天没盘后包就退出（云端 cron 用，别拿今天的快照重出昨天的页）
@@ -11,7 +11,8 @@
 流水线（每一步都是独立脚本，可以单独跑）：
     1 theme_data.py all <day>          盘后包 + 回补历史 + A 股快照 + 日线 + 港股
     1b build_hk_kline.py <day>         港股 13 家日线收益长表（归档页的港股中位靠它，5 天内不重拉）
-    2 fetch_consensus.py <day>         A 股卖方共识 → PE_NTM（tushare report_rc，逐股，慢）
+    2 fetch_consensus.py <day> --offline  A 股卖方共识 → PE_NTM（只按 .cache/ 重算，秒级，不联网；
+                                       全刷在周六 run_weekly.sh，官方 report_rc 1 次/分钟 ≈ 41 分钟）
     3 build_gs50_dashboard.py <day>    → docs/<day>.html（+ docs/data/<day>.json 摘要）
     4 build_archive.py                 → docs/archive.html（历史归档页）+ docs/index.html（首页门厅）
 
@@ -138,11 +139,14 @@ def main():
             print(f"!! {day} 的 A 股快照没落盘 → 页面会用最近一版 quote/*.csv（价格/换手/市值全部滞后）",
                   flush=True)
         if "--no-consensus" not in flags:
-            rc = run(f"2/4 A 股共识 {day}", [os.path.join("scripts", "fetch_consensus.py"), day])
+            # 只按 .cache/consensus 重算：镜像端点已停用，官方 report_rc 是 1 次/分钟（全刷 41 分钟），
+            # 不能天天吃这份长任务；共识是慢变量，全刷固定在周六的 run_weekly.sh。
+            rc = run(f"2/4 A 股共识 {day}（按缓存重算，不联网）",
+                     [os.path.join("scripts", "fetch_consensus.py"), day, "--offline"])
             # 这一步失败很安静（exit 1 被当成「继续」），后果却是整页 PE_NTM 全空，所以要吼一声
             if not os.path.exists(os.path.join(ROOT, "data", "consensus", f"{day}.csv")):
                 print(f"!! {day} 的 A 股共识没落盘（exit {rc}）→ 页面 PE_NTM 会大面积缺失；"
-                      f"查 tushare 依赖（six）/ TUSHARE_KEY", flush=True)
+                      f"查 .cache/consensus/ 是否为空（空就先跑 deploy/run_weekly.sh）", flush=True)
         else:
             print("\n=== 2/4 A 股共识（跳过，复用 consensus/ 里最近一版）===", flush=True)
     else:

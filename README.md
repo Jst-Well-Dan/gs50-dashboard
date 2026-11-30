@@ -132,7 +132,7 @@ Pages 的源目录就是 `docs/`，不用改任何构建配置：
 cd /opt/gs50-dashboard && python3 -m venv .venv
 .venv/bin/pip install -i https://mirrors.aliyun.com/pypi/simple \
   'pandas==3.0.5' 'tushare==1.4.29' yfinance six
-# .env（600）：Tushare_key=<47 位镜像> / Tushare_token=<56 位官方>
+# .env（600）：Tushare_token=<56 位官方>（镜像端点/47 位 key 2026-12 已弃用）
 # deploy key：ssh-keygen -t ed25519 -N "" -f ~/.ssh/gs50_deploy，公钥加到仓库 Settings → Deploy keys（勾 write）
 sudo cp deploy/systemd/* /etc/systemd/system/ && sudo systemctl daemon-reload
 sudo systemctl enable --now gs50-daily.timer gs50-weekly.timer
@@ -150,9 +150,10 @@ sudo systemctl enable --now gs50-daily.timer gs50-weekly.timer
 ### 旧路径：GitHub Actions（已停用定时，仅手动）
 
 `.github/workflows/daily.yml` 仍可手动触发（`gh workflow run daily -f day=YYYYMMDD`），
-逻辑与服务器脚本一致；`TUSHARE_KEY` / `TUSHARE_TOKEN` 两个 secret 仍需保留以备应急。
+逻辑与服务器脚本一致；只剩 `TUSHARE_TOKEN` 一个 secret（官方端点）。
 
-- 需要 `TUSHARE_KEY` secret：`gh secret set TUSHARE_KEY`（值就是 `.env` 里的 tushare_key）
+- 需要 `TUSHARE_TOKEN` secret：`gh secret set TUSHARE_TOKEN`（值就是 `.env` 里的 tushare_token）
+- 旧的 `TUSHARE_KEY`（47 位镜像 key）已过期、脚本也不再读，可以在 GitHub / `.env` 里删掉
 - 手动触发：`gh workflow run daily`，或 Actions 页面点 *Run workflow*（可指定 `day=YYYYMMDD`）
 - `data/` 与 `.cache/` 不入库，靠 Actions cache 在多次运行间接力，不必每次重新回补历史
 - 非交易日 / 盘后包还没发布：`--require-today` 让整次运行 1 秒内干净退出，**不会**拿今天的快照去重出昨天的页面
@@ -186,7 +187,7 @@ scripts/
   build_archive.py          历史归档页（读 docs/data/*.json）
   reskin_pages.py           历史页换肤：只替换样式/色值，正文数据一字不动（换主题后刷旧日期页用）
   export_figures.py         把某天的图导成 PNG（发社交媒体用，Playwright 截图）
-  tushare_client.py         tushare 代理客户端（限速 + 重试）
+  tushare_client.py         tushare 官方端点客户端（限速 + 重试）
 data/
   gs50.csv                  名单（54 家 = A 41 + HK 13，含 GS 三张表的归属）
   mkt/YYYYMMDD.csv          全市场盘后包（5,500+ 只，涨幅/成交额/涨跌停）
@@ -312,7 +313,8 @@ pip install pandas tushare yfinance
 ```
 
 `curl` 在 PATH 里（腾讯 / 东财接口用它，`requests` 的 TLS 指纹会被拒）。
-`.env` 里放 `tushare_key=xxx`（查找顺序：本目录 → 上级目录 → 环境变量 `TUSHARE_KEY`）。
+`.env` 里放 `tushare_token=xxx`（查找顺序：本目录 → 上级目录 → 环境变量 `TUSHARE_TOKEN`）。
+镜像端点（`tl.kaixin8.top` + 47 位 `tsr_` key）2026-12 已停用：key 过期，且盘后高峰常整段 SSL EOF。
 
 ## 来源
 

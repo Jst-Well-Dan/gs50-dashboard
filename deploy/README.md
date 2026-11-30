@@ -7,7 +7,7 @@
 服务器    Ubuntu 24.04 / 2 vCPU / 3.9 GB，用户 deploy（不是 root）
 代码      /opt/gs50-dashboard      （= 本仓库的 clone）
 环境      /opt/gs50-dashboard/.venv（python 3.12.3 + pandas 3.0.5 + tushare 1.4.29）
-密钥      /opt/gs50-dashboard/.env（600，Tushare_key 47位镜像 / Tushare_token 56位官方）
+密钥      /opt/gs50-dashboard/.env（600，Tushare_token 56 位官方；47 位镜像 key 2026-12 已弃用）
 单元      gs50-daily.timer  Mon-Fri 17:00–21:40 每 20 分钟
           gs50-weekly.timer Sat 18:00（A 股共识周刷）
 日志      journalctl -u gs50-daily / -u gs50-weekly
@@ -40,6 +40,7 @@ icacls "$KEY" /inheritance:r /remove:g Everyone "BUILTIN\Users" "BUILTIN\Adminis
 ## 1. ✅ 已配置：56 位官方 TUSHARE_TOKEN（2026-11-09 完成）
 
 服务器 `.env` 现在两个键都在（`Tushare_key` 47 位镜像 + `Tushare_token` 56 位官方），600 权限。
+→ **2026-12 起只用官方**：`Tushare_key`（`tsr_` 镜像 key）已过期且脚本不再读，可以删掉。
 已验证 `trade_cal` 和 `report_rc`（周刷真正用的那个接口）都能返回数据。
 
 **以后换 token 只需要重跑这一对命令** —— 本机改 `.env`，然后整份覆盖上去（别在服务器上手改，会被下次覆盖）：
@@ -76,13 +77,13 @@ chmod 600 /opt/gs50-dashboard/.env; unset TS
 ssh -i "$KEY" "$SRV" '/opt/gs50-dashboard/.venv/bin/python -c "
 import sys; sys.path.insert(0, \"/opt/gs50-dashboard/scripts\")
 import tushare_client as tc
-print(tc.pro_official().trade_cal(exchange=\"SSE\", start_date=\"20261101\", end_date=\"20261110\").head(3))
+print(tc.pro().trade_cal(exchange=\"SSE\", start_date=\"20261101\", end_date=\"20261110\").head(3))
 "'
 ```
 
 - 打出 `cal_date / is_open / pretrade_date` 三行表 → **通了**（已验过：20261110/20261109 是交易日，20261107/08 休市）
-- `RuntimeError 找不到官方 token` → `.env` 里没有 `Tushare_token=` 这一行（脚本认 `tushare_token` 开头，大小写不敏感）
-- `抱歉，您没有访问该接口的权限` → 位数不对，或错把 47 位镜像 key 填进了 `Tushare_token`
+- `RuntimeError 找不到 tushare 官方 token` → `.env` 里没有 `tushare_token=` 这一行（大小写不敏感）。注意脚本已**不读** 47 位镜像的 `Tushare_key`
+- `抱歉，您没有访问该接口的权限` → token 位数不对，或已过期
 
 周刷真正依赖的是 `report_rc`（权限门槛比 `trade_cal` 高），单独验它：
 
@@ -90,7 +91,7 @@ print(tc.pro_official().trade_cal(exchange=\"SSE\", start_date=\"20261101\", end
 ssh -i "$KEY" "$SRV" '/opt/gs50-dashboard/.venv/bin/python -c "
 import sys; sys.path.insert(0, \"/opt/gs50-dashboard/scripts\")
 import tushare_client as tc
-df = tc.pro_official().report_rc(ts_code=\"688256.SH\", start_date=\"20260401\", end_date=\"20261109\",
+df = tc.pro().report_rc(ts_code=\"688256.SH\", start_date=\"20260401\", end_date=\"20261109\",
                                  fields=\"ts_code,report_date,quarter,op_rt,op_pr,eps,np,pe\")
 print(len(df)); print(df.head(2))
 "'
@@ -153,7 +154,7 @@ ssh -i "$KEY" "$SRV" 'sudo systemctl start gs50-weekly'
 
 ## 5. 应急：服务器不可用时，用 GitHub 手动跑
 
-GitHub 侧的定时任务已经全撤（只留手动），逻辑和服务器脚本一致。secrets（`TUSHARE_KEY` / `TUSHARE_TOKEN`）仍在仓库里。
+GitHub 侧的定时任务已经全撤（只留手动），逻辑和服务器脚本一致。只剩 `TUSHARE_TOKEN` 一个 secret（`TUSHARE_KEY` 镜像 key 已过期，可以删）。
 
 ```bash
 gh workflow run daily.yml -f day=20261109      # 指定数据日
@@ -186,7 +187,7 @@ ssh -i "$KEY" "$SRV" 'journalctl -u gs50-daily -n 120 --no-pager -o cat | tail -
 |---|---|
 | `上一轮还在跑 → 本次跳过` | 正常。`flock` 防重入，一轮 20 分钟，心跳 20 分钟一次 |
 | `最近 5 天都没有待出的页面` | 非交易日，或盘后包还没发。等到 21:40 还没出，第二天的心跳会补（gate 往前看 5 天） |
-| `!! {day} 的 A 股共识没落盘` | 镜像端点限流。页面照样出，只是 PE_NTM 部分缺失；下轮重试或手动 `systemctl start gs50-weekly` |
+| `!! {day} 的 A 股共识没落盘` | `.cache/consensus/` 缺片（日常只按缓存重算，不联网）。页面照样出，只是 PE_NTM 部分缺失；手动 `systemctl start gs50-weekly` 全刷一次（官方端点，约 41 分钟） |
 | 磁盘 | `df -h /`，目前 41% 用量；`data/` 会随历史回补慢慢涨（现在 20 MB） |
 
 ---

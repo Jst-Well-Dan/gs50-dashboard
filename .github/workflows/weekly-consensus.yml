@@ -2,18 +2,18 @@ name: weekly-consensus
 
 # A 股卖方共识（report_rc）周刷：官方端点 + 56 位个人 token。
 #
-# 为什么单独一条：镜像（tl.kaixin8.top）在盘后高峰会 upstream_pool_exhausted，
-# 而官方端点对 report_rc 硬限 1 次/分钟 → 41 家 ≈ 41 分钟。日常跑吃这份长任务不划算，
+# 为什么单独一条：官方端点对 report_rc 硬限 1 次/分钟 → 41 家 ≈ 41 分钟。日常跑吃这份长任务不划算，
 # 所以挪到周六（北京时间 18:00，非交易日、非高峰），一次把 .cache/consensus/ 刷干净。
 #
-# 日常的 daily.yml 不联网：fetch_one 命中 .cache/consensus/<code>.csv 就直接重算。
+# 镜像端点（tl.kaixin8.top + 47 位 tsr_ key）2026-12 已停用（key 过期），现在只有官方一条路。
+# 日常的 daily 只跑 fetch_consensus --offline，按 .cache/ 重算（快，不联网）。
 # 这条任务把缓存窗口（190 天）往前推，顺带重出最近一期页面（PE_NTM 会跟着微调）。
 #
-# 需要 secret：TUSHARE_TOKEN（56 位个人账号 token，官方端点；不是 47 位 tsr_ 镜像 key）
+# 需要 secret：TUSHARE_TOKEN（56 位个人账号 token，官方端点）
 
 on:
   # 调度已搬到服务器（2026-11-09）：gs50-weekly.timer + /opt/gs50-dashboard/deploy/run_weekly.sh，
-  # 周六 18:00 CST，跑的是同一条命令（fetch_consensus --force --official → 重出最近一期 → push docs/）。
+  # 周六 18:00 CST，跑的是同一条命令（fetch_consensus --force → 重出最近一期 → push docs/）。
   # 这里只留手动触发当应急；跑之前确认服务器 .env 里有 56 位 Tushare_token。
   workflow_dispatch:
     inputs:
@@ -76,7 +76,7 @@ jobs:
             echo "缓存里没有 data/mkt → 先跑一次 daily.yml"; exit 1
           fi
           echo "数据日 $DAY"
-          python -u scripts/fetch_consensus.py "$DAY" ${{ inputs.extra_args || '--force' }} --official
+          python -u scripts/fetch_consensus.py "$DAY" ${{ inputs.extra_args || '--force' }}
           python -u scripts/build_gs50_dashboard.py "$DAY" \
             --out "docs/$DAY.html" --summary "docs/data/$DAY.json"
           python -u scripts/build_archive.py

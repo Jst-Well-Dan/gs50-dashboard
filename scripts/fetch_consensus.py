@@ -7,12 +7,14 @@
    为什么用 NTM 而不是 pe_ttm：GS 报告用的是前瞻口径；TTM 会被最近一两个季度的异常放大或缩小，
    而卖方共识是"未来 12 个月"的市场定价基础。两者都存，图上标清哪个是哪个。
 
-   数据源：tushare report_rc（逐股，单次约 5–40 秒，代理会间歇 upstream_pool_exhausted → 长退避重试）
-  官方端点（--official）：不踩池化，但硬限 1 次/分钟 → 41 家 ≈ 41 分钟。周刷专用（见 weekly-consensus.yml）。
+   数据源：tushare report_rc（官方端点，硬限 1 次/分钟 → 41 家 ≈ 41 分钟）。
+   镜像端点（tl.kaixin8.top）2026-12 已停用（key 过期 + 盘后池子爆），现在只有官方一条路。
+   所以「全刷」固定在周六跑（deploy/run_weekly.sh），日常 run_daily 只跑 --offline 按缓存重算：
+   共识是慢变量（研报按季度更新），每天重拉 41 家换不来新数据，还得吃 41 分钟。
    缓存：.cache/consensus/<code>.csv（原样存，改窗口不用重抓）
    断点续跑：data/consensus/YYYYMMDD.csv 里已有的 code6 直接跳过
 
-   用法：python scripts/fetch_consensus.py [YYYYMMDD] [--window 190] [--force] [--offline] [--official]
+   用法：python scripts/fetch_consensus.py [YYYYMMDD] [--window 190] [--force] [--offline]
 
    ⚠️ 口径是「YYYYMMDD 那天的视角」：窗口起止与 180 天新鲜度都按这个日子算。
       补历史日就靠这个 —— 先把原始研报表拉宽窗口一次，再用 --offline 按日重算：
@@ -39,11 +41,11 @@ FRESH_DAYS = 180
 def fetch_one(pro, ts_code, start, end, force=False, seg_days=170, callf=None):
     """拉原始研报表（每机构每期的净利预测）→ .cache/consensus/<ts_code>.csv
 
-    代理对单次区间有限制（超了报 date_range_too_large），所以按 seg_days 分段拉再合并，
+    官方端点对单次区间也有限制（超了报 date_range_too_large），所以按 seg_days 分段拉再合并，
     这样想补多久的历史就能补多久（补历史日靠它把缓存拉宽）。
-    callf = tc.call（镜像）或 tc.call_official（官方，1 次/分钟）。
+    callf 默认 tc.call_official（report_rc 硬限 1 次/分钟）。
     """
-    callf = callf or tc.call
+    callf = callf or tc.call_official
     os.makedirs(CACHE, exist_ok=True)
     f = os.path.join(CACHE, f"{ts_code}.csv")
     if os.path.exists(f) and not force:
@@ -61,8 +63,8 @@ def fetch_one(pro, ts_code, start, end, force=False, seg_days=170, callf=None):
                 break
             except Exception as e_:                             # noqa: BLE001
                 msg = repr(e_)
-                if "pool_exhausted" in msg or "rate_limited" in msg or "busy" in msg:
-                    time.sleep(35 + i * 15)
+                if "频率超限" in msg or "rate_limited" in msg or "busy" in msg:
+                    time.sleep(61 + i * 15)
                 else:
                     print(f"    ✗ {msg[:90]}")
                     break
@@ -108,8 +110,8 @@ def main():
     for a in sys.argv[1:]:
         if a.startswith("--window"): win = int(a.split("=")[-1])
     force = "--force" in sys.argv
-    offline = "--offline" in sys.argv          # 只用 .cache/ 里的原始研报表，不联网（补历史日专用）
-    official = "--official" in sys.argv        # 走官方端点（56 位 token），1 次/分钟，周刷专用
+    offline = "--offline" in sys.argv          # 只用 .cache/ 里的原始研报表，不联网（日常 / 补历史日专用）
+    # --official 保留为无参兼容：镜像端点已停用，官方就是唯一路径
     today = dt.date.today()
     day = args[0] if args else today.strftime("%Y%m%d")
     # 口径必须是「那天的视角」：窗口与 180 天新鲜度都按 day 算，不用真正的 today（否则补历史会前视）
@@ -129,12 +131,13 @@ def main():
     elif force and os.path.exists(out):
         os.remove(out)                     # --force 是「整份重算」，不然后面 append 会把旧行叠进去
 
-    pro = None if offline else (tc.pro_official() if official else tc.pro())
-    callf = tc.call_official if official else tc.call
+    pro = None if offline else tc.pro()
+    callf = tc.call_official
     start = (today - dt.timedelta(days=win)).strftime("%Y%m%d")
     end = today.strftime("%Y%m%d")
     if force and not offline:
-        print(f"重拉原始研报表：{start} ~ {end}（{'官方端点，1 次/分钟' if official else '镜像'}，覆盖 .cache/consensus/）")
+        print(f"重拉原始研报表：{start} ~ {end}（官方端点，1 次/分钟，覆盖 .cache/consensus/）")
+    miss = []
     for i, code in enumerate(codes, 1):
         if code in done: continue
         ts_code = code + (".SH" if code[0] in "6" else ".BJ" if code[0] in "48" else ".SZ")
@@ -149,7 +152,7 @@ def main():
             print(f"    ↺ {ts_code} 本轮没拉到，沿用 .cache 旧版", flush=True)
         r = ntm_of(rc, today)
         if not r:
-            print(f"[{i}/{len(codes)}] {ts_code} 无可用共识"); continue
+            print(f"[{i}/{len(codes)}] {ts_code} 无可用共识"); miss.append(ts_code); continue
         r.update(code6=code, ts_code=ts_code, date=day)
         pd.DataFrame([r]).to_csv(out, mode="a", header=not os.path.exists(out),
                                  index=False, encoding="utf-8-sig")
@@ -158,6 +161,15 @@ def main():
 
     if os.path.exists(out):
         print(f"\n写出 {out}")
+    if offline and miss:
+        # 日常只读缓存，缓存里没有的票就不会有 PE_NTM：得说清楚是等周刷、不是数据出错
+        n_cached = len([f for f in os.listdir(CACHE) if f.endswith(".csv")]) if os.path.isdir(CACHE) else 0
+        print(f"!! 缓存里算不出共识的 {len(miss)}/{len(codes)} 家（.cache/consensus 现有 {n_cached} 家）")
+        if n_cached == 0:
+            print("   .cache/consensus 是空的 → 先跑一次全刷：bash deploy/run_weekly.sh（官方端点，约 41 分钟）")
+        else:
+            print("   这几家等周六的 run_weekly.sh 全刷补上；日常页面会缺这几家的 PE_NTM")
+        print(f"   缺：{', '.join(miss[:12])}{' …' if len(miss) > 12 else ''}")
 
 
 if __name__ == "__main__":

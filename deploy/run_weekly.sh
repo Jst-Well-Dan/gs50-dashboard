@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # A 股卖方共识周刷（原 .github/workflows/weekly-consensus.yml）
 #
-# 为什么单独一条：镜像端点（tl.kaixin8.top）盘后高峰会 upstream_pool_exhausted，而官方端点对
-# report_rc 硬限 1 次/分钟 → 41 家 ≈ 41 分钟。日常跑吃这份长任务不划算，所以挪到周六
-# （北京 18:00，非交易日、非高峰），一次把 .cache/consensus/ 刷干净并重出最近一期页面。
+# 为什么单独一条：官方端点对 report_rc 硬限 1 次/分钟 → 41 家 ≈ 41 分钟。日常吃这份长任务不划算，
+# 所以挪到周六（北京 18:00，非交易日、非高峰），一次把 .cache/consensus/ 刷干净并重出最近一期页面。
+# 日常的 run_daily.sh 只跑 fetch_consensus --offline（按 .cache/ 重算，不联网）。
 #
-# 需要 $APP/.env 里的 Tushare_token（56 位官方 token，不是 47 位 tsr_ 镜像 key）。
+# 镜像端点（tl.kaixin8.top）2026-12 已停用（key 过期），只剩官方一条路。
+# 需要 $APP/.env 里的 Tushare_token（56 位官方 token）。
 set -uo pipefail
 
 APP=/opt/gs50-dashboard
@@ -26,7 +27,7 @@ DAY=$(ls data/mkt 2>/dev/null | sed 's/\.csv$//' | sort | tail -1)
 [ -z "$DAY" ] && { say "data/mkt 里没有盘后包 → 先跑一次 run_daily.sh"; exit 1; }
 say "周刷数据日 $DAY（官方端点，41 家 ≈ 41 分钟）"
 
-.venv/bin/python -u scripts/fetch_consensus.py "$DAY" --force --official
+.venv/bin/python -u scripts/fetch_consensus.py "$DAY" --force
 rc=$?
 if [ "$rc" -ne 0 ]; then say "!! fetch_consensus exit=$rc → 不重出页面"; exit "$rc"; fi
 

@@ -277,12 +277,7 @@ def db_quotes(day):
     codes = [c for c in g.a_code6 if c]
     pro = tc.pro()
     fields = "ts_code,trade_date,close,turnover_rate,volume_ratio,pe,pe_ttm,pb,total_mv,circ_mv"
-    try:
-        db = tc.call(pro.daily_basic, tries=6, trade_date=day, fields=fields)
-    except Exception as exc:
-        # 镜像端点（tl.kaixin8.top）会整段 SSL EOF / 池子耗尽；官方端点一次就能拉全市场，切过去只多一分钟
-        print(f"! 镜像端点拿不到 {day} 的 daily_basic（{type(exc).__name__}: {exc}）→ 改走官方端点", flush=True)
-        db = tc.call_official(tc.pro_official().daily_basic, tries=3, trade_date=day, fields=fields)
+    db = tc.call(pro.daily_basic, tries=6, trade_date=day, fields=fields)
     if db is None or not len(db):
         raise SystemExit(f"daily_basic 没有 {day} 的数据")
     db = db.copy()
