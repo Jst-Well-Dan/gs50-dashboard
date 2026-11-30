@@ -188,6 +188,7 @@ ssh -i "$KEY" "$SRV" 'journalctl -u gs50-daily -n 120 --no-pager -o cat | tail -
 | `上一轮还在跑 → 本次跳过` | 正常。`flock` 防重入，一轮 20 分钟，心跳 20 分钟一次 |
 | `最近 5 天都没有待出的页面` | 非交易日，或盘后包还没发。等到 21:40 还没出，第二天的心跳会补（gate 往前看 5 天） |
 | `!! {day} 的 A 股共识没落盘` | `.cache/consensus/` 缺片（日常只按缓存重算，不联网）。页面照样出，只是 PE_NTM 部分缺失；手动 `systemctl start gs50-weekly` 全刷一次（官方端点，约 41 分钟） |
+| 分层 PE 图上港股一个点都没有 / 日志里 `✗ 共识 xxx Yahoo 限速（出口 IP 429）` | Yahoo 对这台机的共享出口 IP 硬限流（`curl query1.finance.yahoo.com` 直接 429，不是超时）。现在 consensus 三级回退：`.cache/hk_consensus` → 仓库 `data/hk_consensus/` → Yahoo，最后一层挂了不影响出图。要更新共识在本机跑：`python scripts/fetch_hk.py --consensus-only --publish` 然后 commit，服务器下次 `git pull` 就拿到了 |
 | 磁盘 | `df -h /`，目前 41% 用量；`data/` 会随历史回补慢慢涨（现在 20 MB） |
 
 ---
