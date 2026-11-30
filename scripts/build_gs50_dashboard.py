@@ -967,7 +967,12 @@ def place_median(med, x_end, ym, dots, boxes, L, R, T, B, W, H, color):
 def dotplot(df, W=1120, H=470, ymin=8, ymax=600):
     """分层 PE 打点。所有点先画完，名字最后统一找空位放（见 place_label）。"""
     L, R, T, B = 80, 36, 52, 96
+    # 港股共识（Yahoo）拉不到时 pe_ntm 整批为 NaN：这些点退到 PE_TTM 画，否则图上「一家港股都没有」
+    # 会被当成漏画（2026-11-09 调度搬到自建服务器后就是这种状态，见 scripts/fetch_hk.py 的共识缓存）
+    hk_ttm = int(((df.market == "HK") & ~(df.pe_ntm > 0) & (df.pe_ttm > 0)).sum())
     subs = sub_lines(PE_SUB, FT_S, W - L - 16)
+    if hk_ttm:
+        subs += sub_lines(f"港股 {hk_ttm} 家缺 NTM 共识，其点改用 PE_TTM（tooltip 已标口径）", FT_S, W - L - 16)
     T += (len(subs) - 1) * (FT_S + 3)
     layers = [l for l in LAYERS if (df.ai_layer == l).any()]
     bw = (W - L - R) / len(layers)
@@ -991,10 +996,16 @@ def dotplot(df, W=1120, H=470, ymin=8, ymax=600):
         chrome = [f"<line x1='{cx-bw*.44:.1f}' y1='{T}' x2='{cx-bw*.44:.1f}' y2='{H-B}' stroke='var(--line-soft)'/>",
                   f"<text x='{cx}' y='{H-B+22}' fill='{COLOR[lay]}' font-size='{FT_S}' text-anchor='middle'>{SHORT[lay]}</text>",
                   f"<text x='{cx}' y='{H-B+38}' fill='var(--muted)' font-size='{FT_S}' text-anchor='middle'>n={len(sx)}</text>"]
-        vals = sx.pe_ntm.dropna()
-        drawn = vals[vals > 0]
+        # 每家先定「用哪个 PE 画」：NTM 优先，港股没有 NTM 时退到 TTM（basis 进 tooltip）
+        pts = []
+        for _, r in sx.iterrows():
+            v, basis = r.pe_ntm, "NTM"
+            if (pd.isna(v) or v <= 0) and r.market == "HK" and pd.notna(r.pe_ttm) and r.pe_ttm > 0:
+                v, basis = r.pe_ttm, "TTM"
+            pts.append((r, v, basis))
+        drawn = [p for p in pts if pd.notna(p[1]) and p[1] > 0]
         skipped = len(sx) - len(drawn)
-        neg = int((vals < 0).sum())
+        neg = sum(1 for _, v, _ in pts if pd.notna(v) and v <= 0)
         if skipped:
             why = (f"负 PE {skipped} 家不画" if neg == skipped else
                    f"{skipped} 家不画（负 PE {neg}）" if neg else f"无 PE {skipped} 家")
@@ -1009,20 +1020,16 @@ def dotplot(df, W=1120, H=470, ymin=8, ymax=600):
                           f"text-anchor='middle'>全为负 PE 或无数</text>")
             chrome.append(f"<text x='{cx}' y='{(T+H-B)/2+15:.1f}' fill='var(--dim)' font-size='{FT_S}' "
                           f"text-anchor='middle'>画不出点</text>")
-        if len(drawn):
-            med = drawn.median()
+        if drawn:
+            med = pd.Series([v for _, v, _ in drawn]).median()
             chrome.append(f"<line x1='{cx-bw*.40:.1f}' y1='{yy(med):.1f}' x2='{cx+bw*.40:.1f}' y2='{yy(med):.1f}' stroke='{COLOR[lay]}' stroke-width='2' opacity='.45'/>")
             meds.append((med, cx + bw * .42, yy(med), COLOR[lay]))
         holes = []
-        for k, (_, r) in enumerate(sx.iterrows()):
-            v = r.pe_ntm
-            if pd.isna(v) or v <= 0:
-                continue
+        for k, (r, v, basis) in enumerate(drawn):
             x = cx + ((k % 7) - 3) * (min(bw * .62, 78) / 7)
             y = yy(v)
             col = COLOR[lay]
-            pe_lbl = "TTM" if r.market == "HK" else "NTM"
-            tip = esc(f"{r.name_cn}\nPE {pe_lbl} {v:.1f}x · 今日 {r.pct_chg:+.2f}%")
+            tip = esc(f"{r.name_cn}\nPE {basis} {v:.1f}x · 今日 {r.pct_chg:+.2f}%")
             # pointer-events='all'：空心点 fill='none' 时默认只有 1.6px 的描边可命中，内圈是死区
             if r.market == "HK":
                 holes.append(f"<circle cx='{x:.1f}' cy='{y:.1f}' r='5.8' fill='none' stroke='{col}' stroke-width='1.6' opacity='.85' pointer-events='all' data-tip='{tip}'/>")
@@ -2125,7 +2132,9 @@ def main():
 所以「今年以来 / 近60日」才有足够长的样本——盘后包只归档了 {len(days)} 个交易日，撑不起这两个窗口。
 两套源的差别只在除权除息日的一两个基点，斜率与排序不受影响。</p>
 <p><b>③ 港股 PE：</b>13 家前瞻 PE 来自 Yahoo 卖方共识（覆盖 1–32 家机构，小票只有 1–4 家，参考度弱于 A 股的 20+ 家）；
-分层 PE 打点图里港股是空心点（口径相同、只标记市场），PEG 散点图暂不含港股——Yahoo 那份共识没有 FY1/FY2 明细，算不出增速。</p>
+分层 PE 打点图里港股是空心点（口径相同、只标记市场），PEG 散点图暂不含港股——Yahoo 那份共识没有 FY1/FY2 明细，算不出增速。
+<b>Yahoo 拉不到的那天</b>（共识快照显示 <code>—</code>）港股改按 PE_TTM 画点、tooltip 标 <code>PE TTM</code>，
+两种口径不混着比：那天整张图里港股全是 TTM，没有一家是 NTM。</p>
 <p><b>④ 板块：</b>口径 = AI 相关东财概念板块（<code>data/em_cons.csv</code>，12,729 条成分关系）。板块中位分两种样本，
 页面按用途分开用：<b>象限图灰点</b>只算<b>名单内成分</b>（和彩点同一样本：层内中位 vs 板块内中位，都是 54 家里那 41 家 A 股，
 所以两族点可以直接比位置）；<b>板块表格 / 异动榜</b>用<b>全成分</b>（含名单外，382 家也算），代表市场口径，

@@ -279,6 +279,7 @@ def run(day=None, with_consensus=True):
     q = quote(codes)
     rate, hkd_cny = fx_rates()
     rows = []
+    no_cons = []                                       # 共识彻底拉空（无缓存可退）的票，最后汇总喊一声
     for c in codes:
         if c not in q:
             print(f"  ✗ 无快照 {c}")
@@ -299,6 +300,8 @@ def run(day=None, with_consensus=True):
         row["hist_src"] = src
         if with_consensus:
             cs = consensus(c, today)
+            if not cs:
+                no_cons.append(c)
             if cs:
                 px, mv = row["price"], row.get("total_mv_yi", float("nan"))
                 # w = 本财年还剩多少比例（财年结束日来自共识缓存，没有就按自然年）
@@ -326,6 +329,13 @@ def run(day=None, with_consensus=True):
     os.makedirs(OUTDIR, exist_ok=True)
     df.to_csv(os.path.join(OUTDIR, f"{day}.csv"), index=False, encoding="utf-8-sig")
     print(f"港股 {len(df)}/{len(codes)} 家 → hk/{day}.csv　HKD/CNY {hkd_cny}　CNYHKD {rate['CNY']}")
+    if no_cons:
+        # 全空时页面会「一家港股都不出现在分层 PE 图里」，日志里必须显眼，别埋在 20 分钟的流水线里
+        print(f"!! 港股共识缺失 {len(no_cons)}/{len(codes)} 家（Yahoo 拉不到且无本地缓存）→ 当日 pe_ntm 全空")
+        print("   影响：分层 PE 图退回 PE_TTM 画点（tooltip 标 TTM）；A 股侧不受影响")
+        print("   修法：服务器上配 HTTPS_PROXY，或把本机 .cache/hk_consensus/ 同步到 $APP/.cache/")
+        if len(no_cons) == len(codes):
+            print("   注意：全部 13 家都空 → 说明是网络/限速，不是个别小票缺覆盖")
     cols = [c for c in ("name", "price", "pct_chg", "ret20", "amt_mult", "hist_src",
                         "pe_ttm", "pe_ntm", "yahoo_fwd_pe", "n_brokers", "cons_date")
             if c in df.columns]
