@@ -27,6 +27,8 @@
           pe_ntm,fy0_eps,fy1_eps,ntm_yi,eps_ccy,n_brokers,fy0_end,yahoo_fwd_pe
 
    用法：python scripts/fetch_hk.py [YYYYMMDD]     （--no-consensus 只跑行情与历史）
+         本机刷共识（服务器出口 IP 被 Yahoo 429 时用这条）：
+           python scripts/fetch_hk.py --consensus-only --publish   # 刷 Yahoo + 写入 data/hk_consensus/ 并 commit
 """
 import os as _os, sys as _sys
 _os.chdir(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "data"))
@@ -44,6 +46,8 @@ KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?param=hk{},day
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 FALLBACK_FX = {"CNY": 1.18, "HKD": 1.0, "USD": 7.78}      # 1 单位外币 → HKD（取不到实时汇率时用）
 FRESH_DAYS = 3                                             # 共识缓存多久刷新一次（研报按季度更新）
+SNAP = "hk_consensus"                                      # 仓库内的共识快照目录（data/ 下，随 git 走）
+_yf_dead = []                                              # 本轮 Yahoo 已被 429：别再一家一家重试
 
 
 def _curl(url, timeout=25, referer="https://gu.qq.com/"):
@@ -170,6 +174,21 @@ def _call_timeout(fn, secs):
     return box["v"]
 
 
+def _read_json(p):
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def _age(obj, today):
+    """这份共识多旧（天）；解析不出来当很旧"""
+    try:
+        return (today - dt.date.fromisoformat(obj["cons_date"])).days
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return 999
+
+
 def fx_rates():
     """1 单位外币 → HKD，以及 1 HKD → CNY（取不到就用常量，对 PE 影响 <1%）"""
     rate = dict(FALLBACK_FX)
@@ -187,40 +206,61 @@ def fx_rates():
 def consensus(code, today):
     """卖方共识 → FY0/FY1 EPS + 覆盖机构数（NTM / PE 由调用方算）
 
-    共识是慢变量（研报按季度更新），所以：
-      · 按股票缓存到 .cache/hk_consensus/{code}.json，{FRESH_DAYS} 天内不重拉
-      · 过期才打 Yahoo；Yahoo 限速/卡死/无网时直接用旧缓存（PE 里价格还是当日的），
-        比留空更有用，cons_date 记下这份共识是哪天的
+    共识是慢变量（研报按季度更新），来源按优先级：
+      1. .cache/hk_consensus/<code>.json   跑出来的缓存
+      2. hk_consensus/<code>.json          仓库里的快照（服务器连不上 Yahoo 时靠它）
+      3. Yahoo（yfinance）                只有前两者都过期才拉，且一轮最多试一家
+
+    2026-11-30 实测：服务器出口 IP（阿里云）被 Yahoo 硬 429（query1/query2 一样，
+    yfinance 抛 YFRateLimitError，连 `.cache/hk_consensus/` 都没建起来）→
+    没有第 2 层时 13 家港股 PE_NTM 全空，分层 PE 图上一家港股都画不出来。
+    所以「拉最新共识」这件慢活放本机（能连 Yahoo），用 --publish 写进仓库再同步上去。
     """
     cache = os.path.join("..", ".cache", "hk_consensus", f"{code}.json")
-    old = {}
-    if os.path.exists(cache):
-        try:
-            old = json.load(open(cache, encoding="utf-8"))
-        except (ValueError, OSError):
-            old = {}
-    age = 999
-    try:
-        age = (today - dt.date.fromisoformat(old["cons_date"])).days
-    except (KeyError, ValueError):
-        pass
-    if age <= FRESH_DAYS:
-        return old
+    cands = [_read_json(p) for p in (cache, os.path.join(SNAP, f"{code}.json"))]
+    cands = [c for c in cands if c.get("fy0_eps") is not None]
+    best = min(cands, key=lambda c: _age(c, today), default={})
+    if best and _age(best, today) <= FRESH_DAYS:
+        return best
+    if _yf_dead:
+        print(f"    ↺ 共识 {code} 本轮不再试 Yahoo（已限速）→ 用 {best.get('cons_date', '无缓存')}")
+        return best
     for attempt in range(2):
         try:
             out = _call_timeout(lambda: _consensus_now(code, today), 60)
         except Exception as e:                                     # noqa: BLE001
             msg = repr(e)
-            if attempt == 0 and ("RateLimit" in msg or "Too Many Requests" in msg):
-                time.sleep(25)
-                continue
-            print(f"    ✗ 共识 {code} {msg[:60]} → 用 {old.get('cons_date', '无缓存')}")
-            return old
+            if "RateLimit" in msg or "Too Many Requests" in msg:
+                # 出口 IP 被 429：剩下 12 家别再各等一轮（原来是 13 × ~85s ≈ 18 分钟的纯浪费）
+                _yf_dead.append(msg[:60])
+                print(f"    ✗ 共识 {code} Yahoo 限速（出口 IP 429）→ 本轮全部跳过，用 {best.get('cons_date', '无缓存')}")
+                return best
+            print(f"    ✗ 共识 {code} {msg[:60]} → 用 {best.get('cons_date', '无缓存')}")
+            return best
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         json.dump(out, open(cache, "w", encoding="utf-8"))
         time.sleep(2)                                              # Yahoo 连着打会 429
         return out
-    return old
+    return best
+
+
+def publish_snap():
+    """把 .cache/hk_consensus/*.json 同步到仓库内的 hk_consensus/（随 git 分发给服务器）"""
+    src = os.path.join("..", ".cache", "hk_consensus")
+    os.makedirs(SNAP, exist_ok=True)
+    n = 0
+    for f in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+        if not f.endswith(".json"):
+            continue
+        obj = _read_json(os.path.join(src, f))
+        if obj.get("fy0_eps") is None:
+            continue
+        dst = os.path.join(SNAP, f)
+        if _read_json(dst) == obj:
+            continue
+        json.dump(obj, open(dst, "w", encoding="utf-8"), ensure_ascii=False)
+        n += 1
+    print(f"共识快照：{n} 份写入 {SNAP}/（已有 {len(os.listdir(SNAP))} 份）")
 
 
 def _consensus_now(code, today):
@@ -269,12 +309,28 @@ def history(row, kl):
     return row
 
 
-def run(day=None, with_consensus=True):
+def run(day=None, with_consensus=True, consensus_only=False, publish=False):
     day = day or dt.date.today().strftime("%Y%m%d")
     today = dt.datetime.strptime(day, "%Y%m%d").date()
     g = pd.read_csv("gs50.csv", encoding="utf-8-sig", dtype=str)
     # 只看 market=HK 的 13 家；A/H 两地上市的名字走 A 股口径，不在这里重复取
     codes = [c for c in g[g.market == "HK"].hk_code if c]
+
+    if consensus_only:
+        # 只刷共识（不碰行情/日线）：Yahoo 只有在本机能连的时候才刷得动，
+        # 刷完用 --publish 写进仓库，服务器靠 git pull 拿到。
+        ok = 0
+        for c in codes:
+            cs = consensus(c, today)
+            if cs.get("fy0_eps") is None:
+                print(f"  ✗ {c} 无共识"); continue
+            ok += 1
+            print(f"  {c} FY0 {cs['fy0_eps']} / FY1 {cs['fy1_eps']} "
+                  f"({cs.get('n_brokers')} 家, {cs.get('cons_date')}, {cs.get('eps_ccy')})")
+        print(f"共识 {ok}/{len(codes)} 家就绪")
+        if publish:
+            publish_snap()
+        return None
 
     q = quote(codes)
     rate, hkd_cny = fx_rates()
@@ -345,7 +401,10 @@ def run(day=None, with_consensus=True):
 
 def main():
     args = [a for a in _sys.argv[1:] if not a.startswith("--")]
-    run(args[0] if args else None, with_consensus="--no-consensus" not in _sys.argv)
+    run(args[0] if args else None,
+        with_consensus="--no-consensus" not in _sys.argv,
+        consensus_only="--consensus-only" in _sys.argv,
+        publish="--publish" in _sys.argv)
 
 
 if __name__ == "__main__":
