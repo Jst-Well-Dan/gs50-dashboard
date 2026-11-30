@@ -1,0 +1,78 @@
+name: hk-consensus
+
+# 港股 13 家卖方共识（Yahoo）唯一联网抓取点。
+#
+# 为什么要单独一条：服务器（阿里云共享出口 IP）被 Yahoo 硬限流 429
+#   curl query1/query2.finance.yahoo.com → 429（0.5s 返回，不是超时）
+#   yfinance → YFRateLimitError，连 .cache/hk_consensus/ 都建不起来
+# 结果是 2026-11-09 起 13 家港股 PE_NTM 全空，分层 PE 图上「空心 = 港股」一个点都没有。
+# 而 GitHub 的 runner 在 Azure，能正常拉到 Yahoo —— 搬服务器之前的 11-02/11-06 那几期
+# 页面里的「港股 13/13 家，共识快照」就是这条链路产的。
+#
+# 所以分工：
+#   GHA（这条）       拉共识 → 写 data/hk_consensus/*.json → commit/push
+#   服务器 run_daily  只消费：fetch_hk 的 consensus() 三级回退里的第 2 级就指向仓库快照
+#     （.cache/hk_consensus → data/hk_consensus → Yahoo，取最新一份）
+#   本机也可以手动跑同一条命令（家宽 IP 一般不被限）：
+#     python scripts/fetch_hk.py --consensus-only --publish
+#
+# 不需要任何 secret：yfinance 是公开接口，--consensus-only 不碰 tushare。
+#
+# 注意 schedule 在本账号长期不靠谱（实测每天 0–1 次、还晚几小时），但共识是慢变量
+# （研报按季度更新），拖一天毫无影响；快照只会变旧、不会变空，页面正文标着共识快照日期。
+# 急需最新数据就手动 dispatch 一次。
+
+on:
+  schedule:
+    # 03:00 CST —— 刻意避开服务器 17:00–21:40 的出页窗口，减少同时 push main 的冲突
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hk-consensus
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      # 版本与服务器 venv 对齐（pandas 3.0.5）；--consensus-only 不需要 tushare
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install 'pandas==3.0.5' yfinance
+
+      - name: 探针（失败不中断，只为在 log 里留下 Yahoo 通不通的证据）
+        continue-on-error: true
+        run: |
+          code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' \
+            "https://query1.finance.yahoo.com/v8/finance/chart/0700.HK" || echo ERR)
+          echo "query1 chart 0700.HK → $code"
+
+      - name: 拉共识并写入仓库快照
+        run: python -u scripts/fetch_hk.py --consensus-only --publish
+
+      - name: 提交 data/hk_consensus
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 只提交共识快照，别把 runner 上的 .cache/ data/hk/ 之类带进来
+          git add -A data/hk_consensus
+          if git diff --cached --quiet; then
+            echo "共识没有变化 → 不提交"
+            exit 0
+          fi
+          git commit -q -m "consensus: 港股共识 $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M') CST"
+          # 服务器可能刚推过 docs/，push 前先 rebase 一次
+          git pull --rebase --autostash -q origin main || { echo "!! rebase 失败"; exit 1; }
+          git push
