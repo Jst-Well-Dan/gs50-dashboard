@@ -29,6 +29,8 @@
    用法：python scripts/fetch_hk.py [YYYYMMDD]     （--no-consensus 只跑行情与历史）
          本机刷共识（服务器出口 IP 被 Yahoo 429 时用这条）：
            python scripts/fetch_hk.py --consensus-only --publish   # 刷 Yahoo + 写入 data/hk_consensus/ 并 commit
+         事后补 PE（历史日共识拉空、后来补上了）：
+           python scripts/fetch_hk.py 20261130 --recompute-pe      # 用已落盘的价/市值 + 当前共识重算 pe_ntm
 """
 import os as _os, sys as _sys
 _os.chdir(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "data"))
@@ -48,6 +50,11 @@ FALLBACK_FX = {"CNY": 1.18, "HKD": 1.0, "USD": 7.78}      # 1 单位外币 → H
 FRESH_DAYS = 3                                             # 共识缓存多久刷新一次（研报按季度更新）
 SNAP = "hk_consensus"                                      # 仓库内的共识快照目录（data/ 下，随 git 走）
 _yf_dead = []                                              # 本轮 Yahoo 已被 429：别再一家一家重试
+ORDER = ["date", "hk_code", "name", "price", "pct_chg", "amount_yi", "total_mv_yi",
+         "pe_ttm", "pe_ntm", "n_brokers", "cons_date", "ntm_yi", "fy0_eps", "fy1_eps",
+         "eps_ccy", "fy0_end", "yahoo_fwd_pe", "ccy", "hkd_cny", "hist_src", "amt_20d", "amt_mult",
+         "ret5", "ret10", "ret20", "ret_all", "ret_all_days",
+         "dist_hi60", "dist_lo250", "sigma60", "spark"]
 
 
 def _curl(url, timeout=25, referer="https://gu.qq.com/"):
@@ -309,12 +316,46 @@ def history(row, kl):
     return row
 
 
-def run(day=None, with_consensus=True, consensus_only=False, publish=False):
+def run(day=None, with_consensus=True, consensus_only=False, publish=False, pe_only=False):
     day = day or dt.date.today().strftime("%Y%m%d")
     today = dt.datetime.strptime(day, "%Y%m%d").date()
     g = pd.read_csv("gs50.csv", encoding="utf-8-sig", dtype=str)
     # 只看 market=HK 的 13 家；A/H 两地上市的名字走 A 股口径，不在这里重复取
     codes = [c for c in g[g.market == "HK"].hk_code if c]
+
+    if pe_only:
+        # 只补 PE_NTM：价格/市值用当日已落盘的那份，不重抓行情（历史日重抓会拿到今天的价）
+        # 用途：「当天共识没拉到 → 事后补上共识 → 重出那一页」
+        p = os.path.join(OUTDIR, f"{day}.csv")
+        if not os.path.exists(p):
+            raise SystemExit(f"{p} 不存在：先跑一次 theme_data.py hk {day}")
+        df = pd.read_csv(p, encoding="utf-8-sig", dtype={"hk_code": str})
+        rate, hkd_cny = fx_rates()
+        n, snap_days = 0, set()
+        for i, r in df.iterrows():
+            cs = consensus(r.hk_code, today)
+            if cs.get("fy0_eps") is None:
+                print(f"  ✗ {r.hk_code} 无共识"); continue
+            px, mv = float(r.price), float(r.get("total_mv_yi", float("nan")))
+            try:
+                fy_end = dt.date.fromisoformat(cs["_fy_end"])
+            except (KeyError, ValueError):
+                fy_end = dt.date(today.year, 12, 31)
+            w = min(max((fy_end - today).days / 365, 0.0), 1.0)
+            eps_hkd = (w * cs["fy0_eps"] + (1 - w) * cs["fy1_eps"]) * rate.get(cs["eps_ccy"], 1.0)
+            df.loc[i, "pe_ntm"] = round(px / eps_hkd, 2) if eps_hkd else float("nan")
+            df.loc[i, "ntm_yi"] = round(eps_hkd * mv / px, 1) if eps_hkd and px else float("nan")
+            for k in ("n_brokers", "cons_date", "fy0_eps", "fy1_eps", "eps_ccy", "fy0_end"):
+                df.loc[i, k] = cs.get(k)
+            df.loc[i, "yahoo_fwd_pe"] = (round(float(cs["_yahoo_fwd"]), 2)
+                                         if isinstance(cs.get("_yahoo_fwd"), (int, float)) else float("nan"))
+            n += 1
+            snap_days.add(cs.get("cons_date"))
+        df["hkd_cny"] = hkd_cny
+        df = df.reindex(columns=[c for c in ORDER if c in df.columns])
+        df.to_csv(p, index=False, encoding="utf-8-sig")
+        print(f"{day}：{n}/{len(df)} 家补上 PE_NTM → {p}（共识快照 {', '.join(sorted(map(str, snap_days)))}）")
+        return df
 
     if consensus_only:
         # 只刷共识（不碰行情/日线）：Yahoo 只有在本机能连的时候才刷得动，
@@ -376,11 +417,7 @@ def run(day=None, with_consensus=True, consensus_only=False, publish=False):
         rows.append(row)
 
     df = pd.DataFrame(rows)
-    order = ["date", "hk_code", "name", "price", "pct_chg", "amount_yi", "total_mv_yi",
-             "pe_ttm", "pe_ntm", "n_brokers", "cons_date", "ntm_yi", "fy0_eps", "fy1_eps",
-             "eps_ccy", "fy0_end", "yahoo_fwd_pe", "ccy", "hkd_cny", "hist_src", "amt_20d", "amt_mult",
-             "ret5", "ret10", "ret20", "ret_all", "ret_all_days",
-             "dist_hi60", "dist_lo250", "sigma60", "spark"]
+    order = ORDER
     df = df.reindex(columns=[c for c in order if c in df.columns])
     os.makedirs(OUTDIR, exist_ok=True)
     df.to_csv(os.path.join(OUTDIR, f"{day}.csv"), index=False, encoding="utf-8-sig")
@@ -404,7 +441,8 @@ def main():
     run(args[0] if args else None,
         with_consensus="--no-consensus" not in _sys.argv,
         consensus_only="--consensus-only" in _sys.argv,
-        publish="--publish" in _sys.argv)
+        publish="--publish" in _sys.argv,
+        pe_only="--recompute-pe" in _sys.argv)
 
 
 if __name__ == "__main__":
