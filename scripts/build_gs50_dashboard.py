@@ -316,8 +316,16 @@ def build():
                          ("amount_yi", "amount_yi"), ("amt_mult", "amt_mult"), ("amt_20d", "amt_20d"),
                          ("ret5", "ret5"), ("ret10", "ret10"), ("ret20", "ret20"),
                          ("ret_all", "ret_all"), ("dist_hi60", "dist_hi60"),
+                         ("fy0_eps", "fy0_eps"), ("fy1_eps", "fy1_eps"),
                          ("dist_lo250", "dist_lo250"), ("sigma60", "sigma60")):
             hk[col] = hk.hk_code.map(h[src]) if src in h.columns else float("nan")
+        # 港股增速 = 下财年 / 本财年 − 1（A 股那边是 FY2/FY1，见上面 a["g_fwd"]）。
+        # 两边都是「往后一年的利润增速」同一个意思，但财年不同（腾讯/小米 12 月结，阿里 3 月结），
+        # 混在一张 PEG 图上要注明；Yahoo 那份共识没有 FY3，所以无法做成 A 股的严格 FY2/FY1。
+        if {"fy0_eps", "fy1_eps"} <= set(hk.columns):
+            hk["g_fwd"] = ((pd.to_numeric(hk.fy1_eps, errors="coerce") /
+                            pd.to_numeric(hk.fy0_eps, errors="coerce") - 1) * 100).replace(
+                [float("inf"), -float("inf")], float("nan"))
         if "hkd_cny" in h.columns and h.hkd_cny.notna().any():     # 汇率用当日实时值，别写死 0.91
             hk_fx = float(h.hkd_cny.dropna().iloc[0])
         hk["mcap_yi"] = (hk.mcap_yi * hk_fx).round(1)
@@ -1064,7 +1072,11 @@ def dotplot(df, W=1120, H=470, ymin=8, ymax=600):
 
 
 def scatter(df, W=1120, H=470):
-    """PE_NTM × 隐含增速（PEG 视角）。虚线 = PEG 等值线，线下方 = 增速配得上估值。"""
+    """PE_NTM × 隐含增速（PEG 视角）。虚线 = PEG 等值线，线下方 = 增速配得上估值。
+
+    港股 2026-12 起纳入（增速 = 下财年/本财年 EPS − 1，来自 Yahoo 共识的 fy1_eps/fy0_eps），
+    用空心点区分市场——与分层 PE 图同一个约定。
+    """
     L, R, T, B = 80, 42, 52, 70
     if "g_fwd" not in df.columns:
         return "<div class='note'>无 FY1/FY2 共识，无法计算增速</div>"
@@ -1079,9 +1091,22 @@ def scatter(df, W=1120, H=470):
     def xx(g): return L + (W - L - R) * (math.log10(min(max(g, gx0), gx1)) - lx0) / (lx1 - lx0)
     def yy(p): return T + (H - T - B) * (ly1 - math.log10(min(max(p, py0), py1))) / (ly1 - ly0)
 
+    n_a = int((d.market == "A").sum())
+    n_hk = int((d.market == "HK").sum())
+    scope = f"A 股 {n_a} 家" + (f" + 港股 {n_hk} 家（空心）" if n_hk else "")
+    # 副标走 sub_lines 折行：港股那一行挺长，写死一行会直接超出 1120 的 viewBox（右侧被裁）
+    subs = sub_lines(
+        f"横轴增速（A 股 FY2/FY1，港股 下财年/本财年），纵轴 PE_NTM；"
+        f"虚线 = PEG 等值线（1/2/3），线下方 = 增速配得上估值　·　{scope}", FT_S, W - L - R - 8)
+    if n_hk:
+        subs += sub_lines(
+            f"港股财年各不相同（腾讯/小米 12 月结，阿里 3 月结）；增速低于 {gx0:.0f}% 或高于 {gx1:.0f}%"
+            " 的点压在框边（◂ ▸ 标出），真实值看 tooltip", FT_S, W - L - R - 8)
+    T += (len(subs) - 1) * (FT_S + 3)              # 多折了几行，绘图区往下让，不然压住 500x 网格
     p = [f"<svg viewBox='0 0 {W} {H}' xmlns='http://www.w3.org/2000/svg' font-family='ui-monospace,Menlo,Consolas,monospace'>"]
     p.append(f"<text x='{L}' y='20' fill='var(--ink)' font-size='{FT_T}' font-weight='600'>贵不贵 × 增速配不配（PEG 视角）</text>")
-    p.append(f"<text x='{L}' y='37' fill='var(--muted)' font-size='{FT_S}'>横轴 FY2/FY1 增速，纵轴 PE_NTM；虚线 = PEG 1 / 2 / 3，线下方 = 增速配得上估值　·　仅 A 股 {len(d)} 家</text>")
+    for k, line in enumerate(subs):
+        p.append(f"<text x='{L}' y='{37 + k * (FT_S + 3):.0f}' fill='var(--muted)' font-size='{FT_S}'>{esc(line)}</text>")
     for g in (10, 20, 40, 100, 200, 400):
         x = xx(g)
         p.append(f"<line x1='{x:.1f}' y1='{T}' x2='{x:.1f}' y2='{H-B}' stroke='var(--line)'/>")
@@ -1109,21 +1134,38 @@ def scatter(df, W=1120, H=470):
         p.append(f"<circle cx='{lx+4:.1f}' cy='{H-16:.1f}' r='4.4' fill='{COLOR[lay]}' opacity='.8'/>")
         p.append(f"<text x='{lx+11:.1f}' y='{H-12:.1f}' fill='var(--muted)' font-size='{FT_S}'>{esc(SHORT[lay])}</text>")
         lx += 14 + 14 * len(SHORT[lay])
+    if n_hk:                                        # 空心 = 港股，与分层 PE 图同一个约定
+        p.append(f"<circle cx='{lx+8:.1f}' cy='{H-16:.1f}' r='4.4' fill='none' stroke='var(--muted)' stroke-width='1.8'/>")
+        p.append(f"<text x='{lx+15:.1f}' y='{H-12:.1f}' fill='var(--muted)' font-size='{FT_S}'>空心 = 港股</text>")
     mx = max(float(pd.to_numeric(d.mcap_yi, errors="coerce").fillna(0).max()), 1)
     bubbles = []        # (优先级, 名字, x, y, 半径)：名字最后统一摆
     for _, r in d.iterrows():
         rr = 5 + 13 * math.sqrt((r.mcap_yi or 0) / mx)
         col = COLOR.get(r.ai_layer, FLAT)
         peg = r.pe_ntm / r.g_fwd if r.g_fwd else float("nan")
-        tip = esc(f"{r.name_cn} · {SHORT.get(r.ai_layer, '')}\nPE NTM {r.pe_ntm:.0f}x · 增速 {r.g_fwd:+.0f}%\nPEG {peg:.2f}"
+        # 越界（增速 <8% 或 >400%）的点被夹在框内，但圆心也要往里收一个半径，
+        # 否则大市值那只（腾讯）会一半探到坐标轴外、压住 10x 刻度和纵轴
+        cx_ = min(max(xx(r.g_fwd), L + rr), W - R - rr)
+        cy_ = yy(r.pe_ntm)
+        geo_lbl = "增速" if r.market != "HK" else "增速(下财年/本财年)"
+        tip = esc(f"{r.name_cn} · {SHORT.get(r.ai_layer, '')}" + (" · HK" if r.market == "HK" else "")
+                  + f"\nPE NTM {r.pe_ntm:.0f}x · {geo_lbl} {r.g_fwd:+.0f}%\nPEG {peg:.2f}"
                   + ("" if pd.isna(r.mcap_yi) else f" · 市值 {r.mcap_yi:.0f} 亿"))
-        p.append(f"<circle cx='{xx(r.g_fwd):.1f}' cy='{yy(r.pe_ntm):.1f}' r='{rr:.1f}' fill='{col}' opacity='.5' "
-                 f"stroke='{col}' data-tip='{tip}'/>")
+        # 空心 = 港股，与分层 PE 图同一个约定；PEG 线对港股只是近似（NTM 混合财年 vs 下一财年增速）
+        if r.market == "HK":
+            p.append(f"<circle cx='{cx_:.1f}' cy='{cy_:.1f}' r='{rr:.1f}' fill='none' stroke='{col}' "
+                     f"stroke-width='1.8' opacity='.9' pointer-events='all' data-tip='{tip}'/>")
+        else:
+            p.append(f"<circle cx='{cx_:.1f}' cy='{cy_:.1f}' r='{rr:.1f}' fill='{col}' opacity='.5' "
+                     f"stroke='{col}' pointer-events='all' data-tip='{tip}'/>")
+        # 越界的点压在框边，箭头标在气泡上方——画在圆心里会跟空心环混在一起认不出来
         if r.g_fwd > gx1:
-            p.append(f"<text x='{W-R-2:.1f}' y='{yy(r.pe_ntm)+4.5:.1f}' fill='{col}' font-size='{FT_S}' opacity='.9'>▸</text>")
+            p.append(f"<text x='{W-R-2:.1f}' y='{cy_-rr-3:.1f}' fill='{col}' font-size='{FT_S}' opacity='.9'>▸</text>")
+        elif r.g_fwd < gx0:
+            p.append(f"<text x='{cx_-4:.1f}' y='{cy_-rr-3:.1f}' fill='{col}' font-size='{FT_S}' opacity='.9'>◂</text>")
         peg_ = r.pe_ntm / r.g_fwd if r.g_fwd else 1.0
         bubbles.append((abs(math.log10(peg_)) + (r.mcap_yi or 0) / 8000,
-                        str(r.name_cn), xx(r.g_fwd), yy(r.pe_ntm), rr))
+                        str(r.name_cn), cx_, cy_, rr))
     # 标签：离 PEG=1 越远 + 市值越大越优先；压到气泡或别的标签就换位置，都不行就不放
     boxes, geo = [], [(b[2], b[3], b[4]) for b in bubbles]
     for j in sorted(range(len(bubbles)), key=lambda j: -bubbles[j][0])[:15]:
@@ -2093,6 +2135,10 @@ def main():
 <p>这两张是<b>结构图</b>，不是买卖信号：上图看「同一层里谁被定了高价」，下图看「这个高价有没有增速兜底」。</p>
 <p>PEG 射线读法：<b>线下方 = 增速配得上估值，线上方 = 贵</b>；今天贴在最上方的三家（华虹 6.3、中芯 2.8、寒武纪 1.0 上下）就是「贵得有理由但也在透支」的位置。</p>
 <p>增速是 FY2/FY1 的预测利润比值，<b>低基数转正会把它放大到几百个百分点</b>（沐曦 2225%、芯原 554%，已贴右边界的 ▸ 标记），那种 PEG 看着便宜并不作数。</p>
+<p><b>港股（空心点）</b>的增速是「下财年/本财年」EPS 比，不是 A 股那种 FY2/FY1：Yahoo 共识只给到下一财年。
+各公司财年不同（腾讯/小米 12 月结，阿里 3 月结），所以香港那组点与 A 股同轴只作<b>大致的贵/便宜定位</b>；
+增速落在 8% 以下的点压在左边框（标 ◂），真实值看 tooltip——腾讯这类共识被砍到接近零增长的，
+PEG 会大到没有意义，别把 ◂ 箭头当成「真在 8%」。</p>
 </div></details>
 
 
@@ -2132,7 +2178,9 @@ def main():
 所以「今年以来 / 近60日」才有足够长的样本——盘后包只归档了 {len(days)} 个交易日，撑不起这两个窗口。
 两套源的差别只在除权除息日的一两个基点，斜率与排序不受影响。</p>
 <p><b>③ 港股 PE：</b>13 家前瞻 PE 来自 Yahoo 卖方共识（覆盖 1–32 家机构，小票只有 1–4 家，参考度弱于 A 股的 20+ 家）；
-分层 PE 打点图里港股是空心点（口径相同、只标记市场），PEG 散点图暂不含港股——Yahoo 那份共识没有 FY1/FY2 明细，算不出增速。
+分层 PE 打点图里港股是空心点（口径相同、只标记市场），PEG 散点图也收港股：
+增速 = 下财年/本财年 EPS（Yahoo 共识的 +1y / 0y），同样是空心点，
+但它是「下一财年」而非 A 股的 FY2/FY1，且各公司财年不同——只作大致的贵/便宜定位。
 <b>Yahoo 拉不到的那天</b>（共识快照显示 <code>—</code>）港股改按 PE_TTM 画点、tooltip 标 <code>PE TTM</code>，
 两种口径不混着比：那天整张图里港股全是 TTM，没有一家是 NTM。</p>
 <p><b>④ 板块：</b>口径 = AI 相关东财概念板块（<code>data/em_cons.csv</code>，12,729 条成分关系）。板块中位分两种样本，
