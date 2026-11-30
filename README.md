@@ -76,6 +76,9 @@ python scripts/export_figures.py --scale 3        # 3x 像素密度（默认 2x�
 - 缺页自愈：
   `run_daily.py` 每次会检查 `docs/<day>.html` 是否齐全，缺的就补（首次部署 36 天约 3 分钟）。
   改了页面模板要统一刷一遍旧日期页：`python scripts/run_daily.py --rebuild --all`（约 7 分钟）。
+  但**只换皮肤、不想动数字**时别用它——重出会按最新数据重算（20261124 实测：沪深300 +0.14% → +0.79%、
+  超额 0.82pt → 0.17pt），快照就不再等于发布时原文。那种情况用 `python scripts/reskin_pages.py --write`：
+  只替换样式表与色值（正文除色值外逐字比对，不一致就不写盘），数据一字不动。
 
 ## 补历史数据（估值 / 港股 / 共识）
 
@@ -181,6 +184,7 @@ scripts/
   backfill_hk.py            历史日的港股快照「近似回补」（日收益链 × 最近真实快照的水平）
   build_gs50_dashboard.py   出单日页面（--out / --summary 指定输出）
   build_archive.py          历史归档页（读 docs/data/*.json）
+  reskin_pages.py           历史页换肤：只替换样式/色值，正文数据一字不动（换主题后刷旧日期页用）
   export_figures.py         把某天的图导成 PNG（发社交媒体用，Playwright 截图）
   tushare_client.py         tushare 代理客户端（限速 + 重试）
 data/
