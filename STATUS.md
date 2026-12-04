@@ -73,6 +73,7 @@
 | 限制 | 为什么这么办 | 后果 / 怎么看出来 |
 |---|---|---|
 | Yahoo 对服务器出口 IP 429 | 代理只是把问题推给另一个 IP；共识是慢变量，不需要每天拉 | 页面正文写「港股 n/13 家，共识快照 YYYYMMDD」，快照会变旧但**不会变空** |
+| tushare `hk_daily` 降到 **1 次/分钟**（2026-12 起，本账号积分掉了） | 13 家 × 最多 3 段 = 39 次调用，等不起 | 本轮**首家失败即整体退腾讯 `hkfqkline`**（0.3 秒/家）；日志出现 `↺ hk_daily 本轮不再试` 就是这条。⚠️ **2026-12-01~04 页面全丢就是它**：退避 61 秒 × 8 次 → 一轮 5 小时 → 撞 `TimeoutStartSec=5400` 被杀 |
 | GHA 的 `schedule` 在本账号不靠谱（实测每天 0–1 次、晚几小时） | 历史包袱，改 cron 治不好 | 共识最多晚一天刷新；急用 `gh workflow run hk-consensus.yml` |
 | 服务器上手动 `git pull` 必须带 `GIT_SSH_COMMAND` | deploy key 不在默认路径 | 不加会报 `Please make sure you have the correct access rights and the repository exists`，**看着像权限问题其实不是** |
 | 本机开 Clash TUN 时 SSH 连不上服务器 | TUN 把目标端口 22 静默黑洞（github:22 / bitbucket:22 同样不通，443 正常） | 关 TUN 或加 `IP-CIDR,117.72.111.211/32,DIRECT`；关 TUN 后本机 `git push` 要显式 `-c http.proxy=http://127.0.0.1:7897` |
@@ -134,6 +135,8 @@ gh workflow run hk-consensus.yml                          # 手动补一次
 | `✗ 共识 00700 Yahoo 限速（出口 IP 429）` | Yahoo 限流 | 正常（有仓库快照兜底）；要最新数据就 dispatch GHA |
 | `!! 缓存里算不出共识的 n/41 家` | `.cache/consensus/` 缺片 | `systemctl start gs50-weekly` 全刷（≈41 分钟） |
 | `!! 港股共识缺失 13/13 家` | 快照和缓存都没有 | 先跑 `gh workflow run hk-consensus.yml`，再 `git pull` |
+| 心跳在 18:30 前后空转、日志 `xxx.zip → 200ERR` | curl 打出 200 后 body 超时退出，`\|\| echo ERR` 把状态码拼成了 `200ERR`，gate 当成「没发布」 | 已在 `run_daily.sh` / `daily.yml` 里 `code=${code%ERR}` 修掉 |
+| 一天的心跳全是 `→ 要出 xxx` 但从没 `已 push`，`systemctl status gs50-daily` 显示 `activating` 超过 90 分钟 | 港股日线那步卡住（见上面 `hk_daily` 降频），systemd 到 `TimeoutStartSec=5400` 强杀 | 看 `journalctl -u gs50-daily -o cat \| grep -c "hk_daily"`；修好后单期 ≈ 2.5 分钟 |
 | 页面港股一家都没有 | 上面三条中任意一条 | 同上；正文「港股 n/13 家」会先露出来 |
 
 ---

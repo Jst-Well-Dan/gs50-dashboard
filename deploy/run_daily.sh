@@ -46,6 +46,9 @@ else
     # 通达信不存在的数据日返回 301 而不是 404，只有 200 才算「盘后包已发布」
     code=$(curl -s -o /dev/null -m 25 -w '%{http_code}' \
       "http://www.tdx.com.cn/products/data/data/g4day/$d.zip" || echo ERR)
+    # curl 可能在打出 "200" 之后才超时退出（body 没拖完）→ 输出变成 "200ERR"。
+    # 盘后包已经发布了，尾巴上的 ERR 不能当成「没发」（以前就吃过这个亏：18:30 那几次心跳误跳过）
+    code=${code%ERR}
     say "$d.zip → $code"
     if [ "$code" = "200" ]; then day=$d; break; fi
   done

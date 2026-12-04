@@ -125,7 +125,8 @@ def kline_tushare(code, end_day, bars=400, max_seg=3):
             if not _hk_daily_down[0]:
                 _hk_daily_down[0] = True
                 print("    ↺ hk_daily 本轮不再试（官方限 1 次/分钟）→ 13 家全走腾讯 hkfqkline")
-            df = None
+            break                                          # 剩下的段也不用拉了，直接交给腾讯
+
         if df is not None and len(df):
             frames.append(df)
             # 段内最早日期贴着段起点 = 这一段被填满；明显晚于起点 = 已经到上市日，别再往回拉了
