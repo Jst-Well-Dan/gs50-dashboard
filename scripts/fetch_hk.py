@@ -6,6 +6,9 @@
           f[39]=PE(TTM) f[45]=总市值(亿) f[75]=币种
          （tushare 没现成的港股快照可用：hk_dailybasic 在这个代理 unknown_api）
      2. 日线：主源 tushare hk_daily（逐股拉，交易所口径，13 家 × 1~3 段 ≈ 1 分钟）
+          · 2026-12 起这个接口被降到 **1 次/分钟**（本账号积分掉了）。13 家 × 最多 3 段
+            = 39 次调用，等不起 → 本轮**首家失败即整体退腾讯**，不再逐家重试
+            （之前就是这个坑：8 次退避 × 8 分钟 → 一轮 5 小时 → systemd 90 分钟杀掉，页面永远出不来）
           · 这个代理单次区间上限约 1 年，要 400 根就分段往回拉（每段 360 天，最多 3 段）
           · hk_daily 本身是未复权价，但 pre_close / pct_chg 已经是除净口径
             （腾讯 2025-05-16 除净日 pre_close 515.5 ≠ 前一日 close 520.0），
@@ -50,6 +53,7 @@ FALLBACK_FX = {"CNY": 1.18, "HKD": 1.0, "USD": 7.78}      # 1 单位外币 → H
 FRESH_DAYS = 3                                             # 共识缓存多久刷新一次（研报按季度更新）
 SNAP = "hk_consensus"                                      # 仓库内的共识快照目录（data/ 下，随 git 走）
 _yf_dead = []                                              # 本轮 Yahoo 已被 429：别再一家一家重试
+_hk_daily_down = [False]                                   # 本轮 hk_daily 已判不可用（限 1 次/分钟）：剩下 12 家直接走腾讯
 ORDER = ["date", "hk_code", "name", "price", "pct_chg", "amount_yi", "total_mv_yi",
          "pe_ttm", "pe_ntm", "n_brokers", "cons_date", "ntm_yi", "fy0_eps", "fy1_eps",
          "eps_ccy", "fy0_end", "yahoo_fwd_pe", "ccy", "hkd_cny", "hist_src", "amt_20d", "amt_mult",
@@ -96,7 +100,11 @@ def kline_tushare(code, end_day, bars=400, max_seg=3):
 
     单次区间 ≈1 年上限 → 分段往回拉。未复权价 + 除净口径的 pct_chg →
     复权序列 = pct_chg 累乘，最后对齐到最新收盘价（前复权）。
+
+    限 1 次/分钟，一次失败就置 _hk_daily_down，本轮剩下的直接返回空 → 调用方退腾讯。
     """
+    if _hk_daily_down[0]:
+        return pd.DataFrame()
     try:
         import tushare_client as tc
         pro = tc.pro()
@@ -108,10 +116,15 @@ def kline_tushare(code, end_day, bars=400, max_seg=3):
     for _ in range(max_seg):
         start = end - dt.timedelta(days=360)
         try:
+            # 频率超限不睡 61 秒重试：这接口本身就限 1 次/分钟，睡也拉不完 13 家
             df = tc.call(pro.hk_daily, ts_code=f"{code}.HK",
-                         start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"))
+                         start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
+                         tries=2, rate_limit_sleep=0)
         except Exception as e:                                     # noqa: BLE001
             print(f"    ✗ hk_daily {code} {repr(e)[:60]}")
+            if not _hk_daily_down[0]:
+                _hk_daily_down[0] = True
+                print("    ↺ hk_daily 本轮不再试（官方限 1 次/分钟）→ 13 家全走腾讯 hkfqkline")
             df = None
         if df is not None and len(df):
             frames.append(df)

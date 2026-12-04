@@ -54,8 +54,12 @@ def _is_rate_limit(msg):
 
 MIN_GAP = 2.5      # 秒/次；daily_basic / hk_daily 这类批量接口够用，report_rc 请用 call_official
 _last = [0.0]
-def call(fn, *a, tries=8, **kw):
-    """调任意 pro.xxx，自动限速与退避。频率超限就退到 1 次/分钟，慢但不会被丢。"""
+def call(fn, *a, tries=8, rate_limit_sleep=61, **kw):
+    """调任意 pro.xxx，自动限速与退避。频率超限就退到 1 次/分钟，慢但不会被丢。
+
+    rate_limit_sleep=0：频率超限立即抛，不睡 61 秒。给「本身就限 1 次/分钟、退避也没用」
+    的接口用（例：2026-12 起降频的 hk_daily，退避 61s × tries 次 = 整轮跑死）。
+    """
     for i in range(tries):
         gap = time.time() - _last[0]
         if gap < MIN_GAP:
@@ -66,7 +70,9 @@ def call(fn, *a, tries=8, **kw):
         except Exception as e:
             msg = repr(e)
             if _is_rate_limit(msg):
-                time.sleep(61)
+                if not rate_limit_sleep:
+                    raise
+                time.sleep(rate_limit_sleep)
             elif "Timeout" in msg or "timed out" in msg or "SSL" in msg:
                 time.sleep(8)
             else:
