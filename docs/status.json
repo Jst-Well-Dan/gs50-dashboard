@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-24T17:07:30+08:00",
+  "timezone": "Asia/Shanghai",
+  "data_day": "20261224",
+  "data_date": "2026-12-24",
+  "overall_status": "degraded",
+  "overall_reason": "部分源滞后、缺失或不可用：hk_kline=degraded。",
+  "sources": [
+    {
+      "id": "tdx_mkt_package",
+      "name": "通达信盘后包（A 股全市场截面）",
+      "refresh_cadence": "daily_trading_day",
+      "artifact": "data/mkt/YYYYMMDD.csv",
+      "status": "success",
+      "latest_data_date": "2026-12-24",
+      "reason_code": "ok",
+      "reason": "数据日盘后包已落盘。",
+      "detail": {
+        "file": "data/mkt/20261224.csv",
+        "rows": 5580
+      }
+    },
+    {
+      "id": "a_share_quote",
+      "name": "A 股快照（市值/PE_TTM/换手）",
+      "refresh_cadence": "daily_trading_day",
+      "artifact": "data/quote/YYYYMMDD.csv",
+      "status": "success",
+      "latest_data_date": "2026-12-24",
+      "reason_code": "ok",
+      "reason": "数据日快照已落盘。",
+      "detail": {
+        "channels": [
+          "tencent_qt",
+          "tushare_daily_basic"
+        ],
+        "provenance": "产物未记录通道（腾讯当日快照 / tushare daily_basic 历史回补），无法从产物区分",
+        "file": "data/quote/20261224.csv",
+        "rows": 47
+      }
+    },
+    {
+      "id": "a_share_kline",
+      "name": "A 股前复权日线（腾讯）",
+      "refresh_cadence": "daily_trading_day",
+      "artifact": "data/kline/daily.csv",
+      "status": "success",
+      "latest_data_date": "2026-12-24",
+      "reason_code": "ok",
+      "reason": "名单股日线齐至最新日期。",
+      "detail": {
+        "codes": 41,
+        "codes_at_latest": 41,
+        "expected_codes": 41
+      }
+    },
+    {
+      "id": "a_consensus",
+      "name": "A 股卖方共识 PE_NTM（tushare report_rc）",
+      "refresh_cadence": "weekly_refresh_cache_recompute",
+      "artifact": "data/consensus/YYYYMMDD.csv",
+      "status": "cached",
+      "latest_data_date": "2026-12-24",
+      "reason_code": "cache_fresh",
+      "reason": "共识按数据日由周刷缓存重算并齐至最新日期；底层研报为周刷缓存，不是当日新拉。",
+      "detail": {
+        "file": "data/consensus/20261224.csv",
+        "rows": 41,
+        "covered": 41,
+        "expected": 41,
+        "served_from": ".cache/consensus（周刷缓存按日重算）"
+      }
+    },
+    {
+      "id": "hk_quote",
+      "name": "港股快照+日线派生（腾讯快照 / tushare hk_daily 主源）",
+      "refresh_cadence": "daily_trading_day",
+      "artifact": "data/hk/YYYYMMDD.csv",
+      "status": "success",
+      "latest_data_date": "2026-12-24",
+      "reason_code": "ok",
+      "reason": "数据日港股产物已落盘且家数齐。",
+      "detail": {
+        "file": "data/hk/20261224.csv",
+        "rows": 13,
+        "expected": 13,
+        "hist_src": [
+          "tushare hk_daily",
+          "腾讯 hkfqkline"
+        ],
+        "basis": []
+      }
+    },
+    {
+      "id": "hk_kline",
+      "name": "港股日线收益长表（tushare hk_daily 主 / 腾讯兜底）",
+      "refresh_cadence": "daily_trading_day",
+      "artifact": "data/hk/kline.csv",
+      "status": "degraded",
+      "latest_data_date": "2026-12-21",
+      "reason_code": "lagging",
+      "reason": "港股日线最新日期早于数据日（港股休市或拉数滞后，从产物无法区分）。",
+      "detail": {
+        "codes": 13,
+        "expected": 13,
+        "codes_at_latest": 13
+      }
+    },
+    {
+      "id": "hk_consensus",
+      "name": "港股共识（Yahoo，经 GHA 日刷仓库快照）",
+      "refresh_cadence": "daily_snapshot_slow_variable",
+      "artifact": "data/hk_consensus/*.json",
+      "status": "cached",
+      "latest_data_date": "2026-12-22",
+      "reason_code": "cache_fresh",
+      "reason": "港股共识在 3 天新鲜窗内，由缓存/仓库快照供给（日更路径不联网拉 Yahoo）。",
+      "detail": {
+        "served_from": "data/hk_consensus 仓库快照（.cache/hk_consensus 有则优先取更新的）",
+        "fresh_days": 3,
+        "files": 13,
+        "expected": 13,
+        "oldest_cons_date": "2026-12-22",
+        "fresh_within_window": 13
+      }
+    },
+    {
+      "id": "em_board_baseline",
+      "name": "东财概念板块成分基线（静态）",
+      "refresh_cadence": "static_manual_refresh",
+      "artifact": "data/em_cons.csv",
+      "status": "success",
+      "latest_data_date": null,
+      "reason_code": "ok",
+      "reason": "静态基线产物完整；该基线没有数据日期字段，不编日期（板块调整需手动重抓）。",
+      "detail": {
+        "rows": 12729,
+        "boards": 77
+      }
+    }
+  ],
+  "notes": [
+    "各源结论来自本地已落盘产物（data/、docs/data/*.json），不联网复核上游；产物没有的日期不编造。",
+    "页面日期不冒充分源成功：每源单独给出 latest_data_date，滞后/缺失如实标 degraded/missing。",
+    "共识为慢变量：A 股走周刷缓存按日重算、港股走 3 天新鲜窗的仓库快照，供给方式即 cached。",
+    "本地 clone 不含 data/ 日频产物，在 clone 里生成会显示 missing；生产机带全量 data/ 首跑后即为真实状态。"
+  ]
+}
