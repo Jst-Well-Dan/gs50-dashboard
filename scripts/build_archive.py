@@ -850,6 +850,18 @@ def main():
     if "--docs" in argv:
         docs = os.path.abspath(argv[argv.index("--docs") + 1])
     build(docs)
+    # status.json（分源状态，随 docs/ 发布）：状态生成挂在这里是因为日更(run_daily)与周刷都过
+    # build_archive 这道出口，挂一处两条路都覆盖。发布门禁是硬的：生成或校验失败（不可解析/
+    # 日期与最新页面不一致/分源不全/含敏感信息）就非零退出，run_daily 与周刷脚本随之不提交，
+    # 绝不拿上一轮旧 status.json 冒充本轮产物。注意区分：文件校验通过但源本身 degraded 时
+    # 照常发布——那是对外信号，不算流水线失败。
+    try:
+        sys.path.insert(0, HERE)
+        import build_status
+        payload = build_status.write_status(ROOT, os.path.join(docs, "status.json"))
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(f"✗ status.json 生成/校验失败，终止本次发布：{type(exc).__name__}")
+    print(f"写出 {os.path.join(docs, 'status.json')}（overall_status={payload['overall_status']}，data_day={payload['data_day'] or '无'}）")
 
 
 if __name__ == "__main__":

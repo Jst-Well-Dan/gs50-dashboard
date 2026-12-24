@@ -109,6 +109,24 @@
 
 页面里凡是「共识快照 YYYYMMDD」的字样，指的都是这份共识的**数据日**，不是页面日期。
 
+### 分源状态 `docs/status.json`（机器可读，随页面发布）
+
+`python scripts/build_status.py`（`build_archive.py` 每次归档时顺带跑）生成
+`docs/status.json`：`generated_at`（ISO，`Asia/Shanghai`）、`data_day`、`overall_status`，
+以及每个源的 `latest_data_date` / `status` / `reason_code` / `reason`（固定词表脱敏，不带异常原文和路径）。
+
+| 源 | 频率 | 状态口径 |
+|---|---|---|
+| `tdx_mkt_package` / `a_share_quote` / `a_share_kline` / `hk_quote` / `hk_kline` | 日频（交易日） | 产物日期 = 数据日 → `success`；只有更早的 → `degraded`（按建页实际退回的那份报日期，不拿页面日期冒充）；无产物 → `missing`；产物存在但不可读/为空 → `failed` |
+| `a_consensus` | 周刷 + 日常缓存重算 | 齐至数据日也只标 `cached`（不是当日新拉）；覆盖不齐 → `degraded` |
+| `hk_consensus` | GHA 日刷仓库快照，3 天新鲜窗 | 窗内 → `cached`；最旧快照超窗 → `degraded` |
+| `em_board_baseline` | 静态手动 | 只报可验证的完整性，`latest_data_date` 为 `null`（基线没有日期字段） |
+
+整体状态：关键源（盘后包/快照）缺失或失败 → `failed`；任一日频源滞后/缺失 → `degraded`；查不出数据日 → `unknown`。
+生成只读本地产物、不联网、不读 `.env`，关掉网络也能复核。发布门禁：写出后回读校验（可解析、`generated_at` 带时区、`data_day` 与最新页面摘要日一致、八源齐全、success 的日期必须等于数据日、无敏感信息形态文本），校验不过删本轮文件并让 `build_archive` 非零退出，本轮不提交发布，不拿旧文件冒充；但校验通过、源内容本身 `degraded`/`failed` 时照常发布（那是对外的异常信号）。手动复核：`python scripts/build_status.py --check`。发布侧无需改调度：`deploy/run_daily.sh`、`run_weekly.sh` 与 GHA 都是 `git add -A docs`，`status.json` 随页面一起提交。
+⚠️ 本地 clone 不含 `data/` 日频产物，在 clone 里生成会如实显示 `missing`——不要把该样本当生产状态发布；
+生产机（server/GHA cache）带全量 `data/` 首跑即重生成真实状态。演练：`python -m unittest discover -s tests -v`。
+
 ---
 
 ## 7. 坏了先看哪里

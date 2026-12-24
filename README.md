@@ -208,6 +208,7 @@ docs/
   archive.html              归档页（趋势 + 逐日表）
   gs50_dashboard.html       已退役：只留一个跳到 index.html 的壳（兼容老链接 / 本地双击）
   data/YYYYMMDD.json        归档页用的每日摘要（<1 KB）
+  status.json               分数据源机器可读状态（生成时刻/数据日/各源最新日期与状态；build_archive 顺带写，随 docs/ 发布，口径见 STATUS.md §6）
 run_daily.bat               双击跑当天
 deploy.bat                  双击 commit + push 到 GitHub
 ```

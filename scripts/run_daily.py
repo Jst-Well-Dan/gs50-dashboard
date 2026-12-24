@@ -15,6 +15,7 @@
                                        全刷在周六 run_weekly.sh，官方 report_rc 1 次/分钟 ≈ 41 分钟）
     3 build_gs50_dashboard.py <day>    → docs/<day>.html（+ docs/data/<day>.json 摘要）
     4 build_archive.py                 → docs/archive.html（历史归档页）+ docs/index.html（首页门厅）
+                                       + docs/status.json（分数据源机器可读状态，build_archive 顺带写）
 
 输出（全部静态，GitHub Pages 源目录 = docs/）：
     docs/<day>.html          每天一份，永不覆盖 → 可永久引用某一天（顶栏带前一天/后一天）
