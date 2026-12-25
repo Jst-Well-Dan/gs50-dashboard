@@ -17,8 +17,9 @@
     不因校正失败丢历史）。
   · **按港交所日历查缺口**（hk_calendar：半日市算交易日，A/H 休市分开）：
     逐股在存量区间内找内部缺口、在尾部找缺到应有交易日的缺口，拉取后复核；
-    停牌/无交易（源序列覆盖该日却没有 bar、且其余 12 家该日都有）单列
-    suspended_or_no_trade，不伪造、不算数据缺口；日历未覆盖年份的区间标未知、不判缺口。
+    停牌只有在可靠证据文件 hk/suspensions.json（HKEX 停牌公告记录）明示时才单列
+    suspended_with_evidence；仅凭单股无 bar 不认定停牌，无证据缺 bar 按未核实缺口
+    计数并在 status 里降级，不静默放行。日历未覆盖年份的区间标未知、不判缺口。
   · **失败保旧**：逐股失败只跳过该股（旧行原样保留）；一只都没拉到则非零退出且不写文件。
   · **复权口径校验**：新旧重叠日期的 pct（复权无关的除净日收益）对不上且冲突率 >10%
     判口径不一致，该股本轮拒绝合并、保留旧表，并在 meta 里留痕。
@@ -90,24 +91,26 @@ def per_code_dates(df):
     return out
 
 
-def gap_analysis(dates_by_code, target_day, expected_codes, fetched_spans=None):
+# 停牌证据读取口径统一在 hk_calendar（与 build_status 共用同一文件格式，避免两处漂移）
+load_suspension_evidence = hk_calendar.load_suspension_evidence
+
+
+def gap_analysis(dates_by_code, target_day, expected_codes, suspended_evidence=None):
     """逐股内部缺口 + 尾部缺口（按港交所日历）。
 
-    dates_by_code: {code: set[date]}；fetched_spans: {code: (first,last)} 本轮源序列覆盖区间，
-    给定时可把「源覆盖该日却无 bar、其余股该日都有」判为 suspended_or_no_trade。
-    日历不完整的区间不判缺口（unknown=True），不误报。"""
+    dates_by_code: {code: set[date]}；suspended_evidence: {code: set[date]} 可靠停牌证据
+    （见 load_suspension_evidence）。只有证据里明示的日期才归 suspended_with_evidence；
+    单股无 bar（哪怕其余股齐全、源序列跨越该日）没有证据就是未核实缺口，照常计数降级，
+    不得静默当停牌放行。日历不完整的区间不判缺口（unknown=True），不误报。"""
     target = _d(target_day)
     codes = list(expected_codes)
     exp_last = hk_calendar.last_trading_day(target) if target else None
-    present_by_date = {}
-    for c in codes:
-        for d in dates_by_code.get(c, ()):  # 只算应有名单内的股
-            present_by_date[d] = present_by_date.get(d, 0) + 1
+    evidence = suspended_evidence or {}
     result = {}
     for code in codes:
         have = dates_by_code.get(code, set())
         info = {"first": None, "last": None, "internal_gaps": [], "tail_gaps": [],
-                "suspended_or_no_trade": [], "unknown": False}
+                "suspended_with_evidence": [], "unknown": False}
         if not have:
             info["unknown"] = True
             if exp_last:
@@ -118,10 +121,8 @@ def gap_analysis(dates_by_code, target_day, expected_codes, fetched_spans=None):
         info["first"], info["last"] = _iso(first), _iso(last)
 
         def classify(day):
-            span = (fetched_spans or {}).get(code)
-            if (span and span[0] <= day <= span[1]
-                    and present_by_date.get(day, 0) >= max(1, len(codes) - 1)):
-                info["suspended_or_no_trade"].append(_iso(day))
+            if day in evidence.get(code, ()):
+                info["suspended_with_evidence"].append(_iso(day))
             else:
                 info["internal_gaps"].append(_iso(day))
 
@@ -305,7 +306,9 @@ def main(argv=None):
     if mode == "full":
         bars = max(bars, 400)
 
-    gaps_before = gap_analysis(old_dates, day, codes) if old_exists else {}
+    susp_evidence, susp_info = load_suspension_evidence()
+    gaps_before = (gap_analysis(old_dates, day, codes, suspended_evidence=susp_evidence)
+                   if old_exists else {})
     if not dry:
         print(f"模式 {mode}（目标日 {day}）" + ("" if old_exists else "：无存量表，本轮建表"))
 
@@ -356,7 +359,7 @@ def main(argv=None):
     merged = merged.sort_values(["hk_code", "date"]).reset_index(drop=True)
     merged = merged.groupby("hk_code", group_keys=False).tail(KEEP_DAYS)
     merged_dates = per_code_dates(merged)
-    gaps_after = gap_analysis(merged_dates, day, codes, fetched_spans=spans)
+    gaps_after = gap_analysis(merged_dates, day, codes, suspended_evidence=susp_evidence)
 
     meta_codes = {}
     for c in codes:
@@ -368,7 +371,7 @@ def main(argv=None):
             "internal_gaps_after": len(ga.get("internal_gaps") or []),
             "tail_gaps_after": len(ga.get("tail_gaps") or []),
             "remaining_gaps": (ga.get("internal_gaps") or [])[:31],
-            "suspended_or_no_trade": (ga.get("suspended_or_no_trade") or [])[:62],
+            "suspended_with_evidence": (ga.get("suspended_with_evidence") or [])[:62],
             "conflicts": conflicts.get(c, {}).get("conflict_n", 0),
             "conflict_rejected": bool(conflicts.get(c, {}).get("rejected", False)),
         }
@@ -381,6 +384,7 @@ def main(argv=None):
         "last_full_target_day": day if mode == "full"
         else (prev_meta or {}).get("last_full_target_day"),
         "expected_last_trading_day": _iso(exp_last),
+        "suspension_evidence": susp_info,
         "codes": meta_codes,
         "summary": {
             "expected_codes": len(codes),

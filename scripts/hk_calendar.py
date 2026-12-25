@@ -1,7 +1,20 @@
-"""港交所（HKEX）交易日历 · 内嵌官方假期表（标准库，不联网）
+"""港交所（HKEX）证券市场交易日历 · 内嵌官方假期表（标准库，不联网）
 
-依据：HKEX《Trading Calendar of Stock Connect》2025 / 2026 年官方日历
-（hkex.com.hk Mutual Market 栏，2026-12-25 核对）与香港公众假期交叉核对。
+依据（证券市场官方通告，非仅互联互通开放日；2026-12-25 逐项核对）：
+  · 2025 年：HKEX Participant Circular CT/063/24（17/05/2024）
+    《Hong Kong Securities Market Holiday Schedule for Year 2025》
+    https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/
+    Participant-and-Members-Circulars/SEHK/2024/ce_SEHK_CT_063_2024.pdf
+  · 2026 年：CT/075/25（02/06/2025），同名 2026 通告
+    https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/
+    Participant-and-Members-Circulars/SEHK/2025/ce_SEHK_CT_075_2025.pdf
+  · 2027 年：CT/077/26（01/06/2026），同名 2027 通告（SEHK_CT_077_2026Jun01162846）
+    https://www.hkex.com.hk/Services/Circulars-and-Notices/Participant-and-Members-Circulars/
+    SEHK/2026/SEHK_CT_077_2026Jun01162846?sc_lang=en
+  三年均按通告所依据的香港特区政府公众假期表编订；通告原文日期/星期/假期名
+  与下表逐项一致（2025：15 全日 + 3 半日；2026：14 + 3；2027：13 + 3）。
+  互联互通日历另有南向关闭日（如内地节假日港股仍开市），那是渠道口径、不是
+  证券市场休市日，本表不采信——港股应有交易日只认证券市场通告。
 
 口径：
   · 周一至周五为交易日，周六/日休市——此规则对任何年份都成立，不算「未知」。
@@ -17,6 +30,7 @@ A/H 区分：本模块只管港股侧。A 股休市而港股开市（或反之�
 交易日只按本表判定，不看 A 股盘后包日期。
 """
 import datetime as dt
+import json
 
 # 全日休市（周一至周五的节假日；周六/日落入的节日不影响交易日，无需列）
 _HOLIDAYS = {
@@ -45,8 +59,22 @@ _HOLIDAYS = {
         "2026-06-19",  # 端午节
         "2026-07-01",  # 香港特区成立纪念日
         "2026-10-01",  # 国庆日
-        "2026-10-19",  # 重阳节
+        "2026-10-19",  # 重阳节翌日（重阳 10/18 周日顺延）
         "2026-12-25",  # 圣诞节（12/26 周六）
+    },
+    2027: {  # HKEX CT/077/26（01/06/2026）证券市场通告原表，13 个全日休市
+        "2027-01-01",  # 元旦（周五）
+        "2027-02-08", "2027-02-09",  # 农历年初三、初四（初一 2/6 周六、初二 2/7 周日）
+        "2027-03-26",  # 耶稣受难日
+        "2027-03-29",  # 复活节星期一
+        "2027-04-05",  # 清明节
+        "2027-05-13",  # 佛诞
+        "2027-06-09",  # 端午节
+        "2027-07-01",  # 香港特区成立纪念日
+        "2027-09-16",  # 中秋节翌日
+        "2027-10-01",  # 国庆日
+        "2027-10-08",  # 重阳节
+        "2027-12-27",  # 圣诞节后第一个工作日（12/25 周六、12/26 周日）
     },
 }
 
@@ -54,9 +82,39 @@ _HOLIDAYS = {
 _HALF_DAYS = {
     2025: {"2025-01-28", "2025-12-24", "2025-12-31"},
     2026: {"2026-02-16", "2026-12-24", "2026-12-31"},
+    2027: {"2027-02-05", "2027-12-24", "2027-12-31"},
 }
 
-COVERED_YEARS = (2025, 2026)
+COVERED_YEARS = (2025, 2026, 2027)
+
+
+def load_suspension_evidence(path="hk/suspensions.json"):
+    """读取可靠停牌证据文件（HKEX 停牌公告等的记录），供 build_hk_kline / build_status 共用。
+
+    格式：{"source": "...", "as_of": "YYYY-MM-DD",
+           "suspensions": {"<hk_code>": ["YYYY-MM-DD", ...]}}
+    返回 ({code: set[date]}, info)。文件缺失/损坏 → 空证据 + present=False。
+    **仅凭某股无 bar、其他股齐全不能认定停牌**——没有这份证据的缺 bar 一律按
+    未核实缺口报告，不得静默放行。"""
+    info = {"present": False, "source": None, "as_of": None, "code_days": 0}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}, info
+    if not isinstance(raw, dict) or not isinstance(raw.get("suspensions"), dict):
+        return {}, info
+    out = {}
+    for code, days in raw["suspensions"].items():
+        if not isinstance(days, (list, tuple)):
+            continue
+        s = {d for d in (_to_date(x) for x in days) if d}
+        if s:
+            out[str(code)] = s
+    info.update(present=True, source=str(raw.get("source") or "") or None,
+                as_of=str(raw.get("as_of") or "") or None,
+                code_days=sum(len(v) for v in out.values()))
+    return out, info
 
 
 def _to_date(x):

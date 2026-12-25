@@ -219,25 +219,45 @@ class TestBuildStatus(unittest.TestCase):
         build_status.write_status(self.root, out, now=NOW)  # 降级内容照常发布
         self.assertTrue(os.path.exists(out))
 
-    def test_hk_kline_suspended_day_not_counted_as_gap(self):
+    def _hk_two_codes(self, with_evidence):
         gs2 = GS50 + "阿里,Alibaba,9988 HK,X,App,Ecom,HK,,09988,True\n"
         _w(self.root, "data/gs50.csv", gs2)
         _w(self.root, "data/hk/kline.csv",
            "hk_code,date,pct\n00700,2026-12-21,1.0\n00700,2026-12-22,1.0\n00700,2026-12-23,1.0\n"
-           "09988,2026-12-21,1.0\n09988,2026-12-23,1.0\n")   # 09988 缺 12-22，源序列覆盖该日 → 疑停牌
+           "09988,2026-12-21,1.0\n09988,2026-12-23,1.0\n")   # 09988 缺 12-22 那根
+        # meta 的 fetched 区间跨越 12-22、另一股齐全——按收尾口径这**不构成**停牌证据
         _w(self.root, "data/hk/kline.meta.json", json.dumps({
             "version": 1, "target_day": DAY, "mode": "full", "codes": {
                 "00700": {"source": "tushare hk_daily", "fetched_first": "2026-12-21",
                           "fetched_last": "2026-12-23"},
                 "09988": {"source": "tushare hk_daily", "fetched_first": "2026-12-21",
                           "fetched_last": "2026-12-23"}}}))
+        if with_evidence:
+            _w(self.root, "data/hk/suspensions.json", json.dumps({
+                "source": "HKEX announcement (test fixture)", "as_of": "2026-12-23",
+                "suspensions": {"09988": ["2026-12-22"]}}))
+
+    def test_hk_kline_suspended_day_not_counted_as_gap(self):
+        self._hk_two_codes(with_evidence=True)   # 有可靠停牌证据 → 不算缺口
         p = self.build()
         s = by_id(p)["hk_kline"]
         self.assertEqual(s["status"], "success")
         self.assertEqual(s["detail"]["internal_gaps"], 0)
-        self.assertEqual(s["detail"]["suspended_or_no_trade_code_days"], 1)
+        self.assertEqual(s["detail"]["suspended_with_evidence_code_days"], 1)
+        self.assertEqual(s["detail"]["suspended_or_no_trade_code_days"], 1)   # 兼容旧名同值
+        self.assertTrue(s["detail"]["suspension_evidence_present"])
         self.assertEqual(s["detail"]["channels"], {"tushare": 2})
         build_status.validate_payload(p, root=self.root)
+
+    def test_hk_kline_single_stock_missing_without_evidence_is_gap(self):
+        # 同样的数据形状但无停牌证据：单股漏数按未核实缺口降级，绝不静默成功
+        self._hk_two_codes(with_evidence=False)
+        s = by_id(self.build())["hk_kline"]
+        self.assertEqual(s["status"], "degraded")
+        self.assertEqual(s["reason_code"], "gaps_present")
+        self.assertEqual(s["detail"]["internal_gaps"], 1)
+        self.assertEqual(s["detail"]["suspended_with_evidence_code_days"], 0)
+        self.assertFalse(s["detail"]["suspension_evidence_present"])
 
     def test_validate_rejects_hk_success_with_gaps(self):
         p = self.build()

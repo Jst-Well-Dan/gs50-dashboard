@@ -135,22 +135,37 @@ class TestGapFill(HkKlineCase):
 class TestSuspensionAndFallback(HkKlineCase):
     CODES = ["00700", "09988", "01810"]
 
-    def test_suspension_classified_not_gap(self):
+    def _run_suspension_case(self, with_evidence):
         seeded = {"00700": _DATES[:6], "01810": _DATES[:6],
-                  "09988": [d for d in _DATES[:6] if d != "2026-12-22"]}  # 09988 疑停牌当日无 bar
+                  "09988": [d for d in _DATES[:6] if d != "2026-12-22"]}  # 09988 当日无 bar
         self.seed_old(seeded)
         fetched = {"00700": series_for("00700", _DATES[:6]),
                    "01810": series_for("01810", _DATES[:6]),
                    "09988": series_for("09988", [d for d in _DATES[:6] if d != "2026-12-22"])}
         self.fake_fetch(fetched)
+        if with_evidence:
+            with open("hk/suspensions.json", "w", encoding="utf-8") as fh:
+                json.dump({"source": "HKEX announcement (test fixture)",
+                           "as_of": "2026-12-24",
+                           "suspensions": {"09988": ["2026-12-22"]}}, fh)
         self.assertEqual(bk.main(["20261224"]), 0)
-        meta = self.read_meta()
-        self.assertIn("2026-12-22", meta["codes"]["09988"]["suspended_or_no_trade"])
+        return self.read_meta()
+
+    def test_single_stock_missing_bar_is_gap_without_evidence(self):
+        # 仅某股无 bar、其他股齐全、源序列跨越该日——无停牌证据就是未核实缺口，不得静默放行
+        meta = self._run_suspension_case(with_evidence=False)
+        self.assertEqual(meta["codes"]["09988"]["suspended_with_evidence"], [])
+        self.assertEqual(meta["summary"]["internal_gaps_after"], 1)
+        self.assertFalse(meta["suspension_evidence"]["present"])
+
+    def test_suspension_with_evidence_classified(self):
+        meta = self._run_suspension_case(with_evidence=True)
+        self.assertIn("2026-12-22", meta["codes"]["09988"]["suspended_with_evidence"])
         self.assertEqual(meta["summary"]["internal_gaps_after"], 0)
+        self.assertTrue(meta["suspension_evidence"]["present"])
         # 不伪造：09988 的 12-22 仍然没有行
         out = self.read_kline()
-        self.assertNotIn("2026-12-22",
-                         set(out[out.hk_code == "09988"].date))
+        self.assertNotIn("2026-12-22", set(out[out.hk_code == "09988"].date))
 
     def test_primary_fail_fallback_recorded(self):
         self.seed_old({c: _DATES[:3] for c in self.CODES})

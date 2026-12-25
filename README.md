@@ -184,7 +184,7 @@ scripts/
   fetch_hk.py               港股 13 家：快照 + 日线 + 共识 NTM PE
   fetch_consensus.py        A 股卖方共识 NTM（tushare report_rc，口径按「那天」算）
   build_hk_kline.py         港股 13 家日线收益长表 → data/hk/kline.csv（每日增量 + 30 天周期全量校正；归档页港股中位靠它）
-  hk_calendar.py            港交所交易日历内嵌表（2025–2026，半日市算交易日；按 HKEX 官方日历逐年续表）
+  hk_calendar.py            港交所证券市场日历内嵌表（2025–2027，半日市算交易日；源自 HKEX 证券市场假期通告 CT/063/24、CT/075/25、CT/077/26，逐年续表）
   backfill_hk.py            历史日的港股快照「近似回补」（日收益链 × 最近真实快照的水平）
   build_gs50_dashboard.py   出单日页面（--out / --summary 指定输出）
   build_archive.py          历史归档页（读 docs/data/*.json）

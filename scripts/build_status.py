@@ -374,24 +374,19 @@ def check_hk_kline(root, data_day, hk_expected, hk_codes=None):
                 if _hk_calendar and data_day else None)
     calendar_known = bool(exp_last) or bool(
         _hk_calendar and data_day and _hk_calendar.calendar_known(data_day))
-    present_by_date = {}
-    for c in expected_codes:
-        for d in dates_by.get(c, ()):
-            present_by_date[d] = present_by_date.get(d, 0) + 1
-    # 源通道与停牌判定都靠 meta 的 fetched 区间；meta 缺失就不判停牌（宁可标缺口）
+    # 源通道透出靠 meta sidecar；停牌判定只认可靠证据文件（data/hk/suspensions.json，
+    # HKEX 停牌公告记录），与 build_hk_kline 共用 hk_calendar.load_suspension_evidence。
+    # 仅凭「某股无 bar、其他股齐全」或源序列跨越该日**不能**认定停牌：无证据的缺 bar
+    # 一律按未核实缺口计数并降级，绝不静默放行（meta 的 fetched 区间只作信息，不作证据）。
     meta = _read_hk_meta(root)
     meta_codes = meta["codes"] if meta else {}
-    spans = {}
-    for c, v in meta_codes.items():
-        if isinstance(v, dict):
-            f, l = _parse_day(v.get("fetched_first")), _parse_day(v.get("fetched_last"))
-            if f and l:
-                spans[str(c)] = (f, l)
+    susp_evidence, susp_info = ({}, {"present": False, "code_days": 0})
+    if _hk_calendar is not None:
+        susp_evidence, susp_info = _hk_calendar.load_suspension_evidence(
+            os.path.join(root, "data", "hk", "suspensions.json"))
 
     def _suspended(code, day):
-        span = spans.get(code)
-        return bool(span and span[0] <= day <= span[1]
-                    and present_by_date.get(day, 0) >= max(1, n_exp - 1))
+        return day in susp_evidence.get(code, ())
 
     internal_gaps, suspended_days, unknown_spans = 0, 0, False
     if _hk_calendar:
@@ -440,7 +435,10 @@ def check_hk_kline(root, data_day, hk_expected, hk_codes=None):
               "data_day_is_hk_trading_day": (exp_last == data_day) if exp_last else None,
               "calendar_known": calendar_known, "unknown_calendar_spans": unknown_spans,
               "internal_gaps": internal_gaps, "tail_missing_codes": tail_missing,
-              "suspended_or_no_trade_code_days": suspended_days,
+              "suspended_with_evidence_code_days": suspended_days,
+              "suspended_or_no_trade_code_days": suspended_days,   # 兼容旧名，同值（现仅含证据停牌）
+              "suspension_evidence_present": bool(susp_info.get("present")),
+              "suspension_evidence_code_days": int(susp_info.get("code_days") or 0),
               "channels": channels, "primary_failed_codes": primary_failed,
               "fallback_codes": fallback}
     if meta:
@@ -606,7 +604,7 @@ def build_status(root, data_day=None, now=None):
             "页面日期不冒充分源成功：每源单独给出 latest_data_date，滞后/缺失如实标 degraded/missing。",
             "共识为慢变量：A 股走周刷缓存按日重算、港股走 3 天新鲜窗的仓库快照，供给方式即 cached。",
             "本地 clone 不含 data/ 日频产物，在 clone 里生成会显示 missing；生产机带全量 data/ 首跑后即为真实状态。",
-            "港股日线按港交所日历核应有交易日（半日市算交易日，A/H 休市分开）；日历未覆盖年份标 calendar_unknown 降级，不猜缺口。hk_kline.detail.channels/primary_failed_codes/fallback_codes 透出来源通道（数据齐全时 success 也在 detail 里可见备用接管）。",
+            "港股日线按港交所日历核应有交易日（半日市算交易日，A/H 休市分开）；日历未覆盖年份标 calendar_unknown 降级，不猜缺口。hk_kline.detail.channels/primary_failed_codes/fallback_codes 透出来源通道（数据齐全时 success 也在 detail 里可见备用接管）。停牌只认 suspensions.json 证据文件（HKEX 公告记录），无证据的缺 bar 按未核实缺口降级，不凭单股无 bar 推定停牌。",
         ],
     }
 

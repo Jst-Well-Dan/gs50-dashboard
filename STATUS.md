@@ -118,7 +118,7 @@
 | 源 | 频率 | 状态口径 |
 |---|---|---|
 | `tdx_mkt_package` / `a_share_quote` / `a_share_kline` / `hk_quote` | 日频（交易日） | 产物日期 = 数据日 → `success`；只有更早的 → `degraded`（按建页实际退回的那份报日期，不拿页面日期冒充）；无产物 → `missing`；产物存在但不可读/为空 → `failed` |
-| `hk_kline` | 日频（港股交易日）+ 30 天全量校正 | 按**港交所日历**（`scripts/hk_calendar.py`，半日市算交易日、A/H 休市分开）核应有交易日：齐至应有交易日且无内部缺口 → `success`（数据日是港股休市日时齐至上一港股交易日即成功）；尾部缺口 → `degraded/lagging`，内部缺口 → `degraded/gaps_present`，全员备用接管 → `degraded/fallback_channel`，日历未覆盖年份 → `degraded/calendar_unknown`。`detail` 透出 `codes_at_expected`/13、`internal_gaps`（码日）、`tail_missing_codes`、`suspended_or_no_trade_code_days`、`channels`/`primary_failed_codes`/`fallback_codes`（源自 `data/hk/kline.meta.json` sidecar，日期口径仍以 `kline.csv` 本身为准） |
+| `hk_kline` | 日频（港股交易日）+ 30 天全量校正 | 按**港交所日历**（`scripts/hk_calendar.py`，半日市算交易日、A/H 休市分开）核应有交易日：齐至应有交易日且无内部缺口 → `success`（数据日是港股休市日时齐至上一港股交易日即成功）；尾部缺口 → `degraded/lagging`，内部缺口 → `degraded/gaps_present`，全员备用接管 → `degraded/fallback_channel`，日历未覆盖年份 → `degraded/calendar_unknown`。`detail` 透出 `codes_at_expected`/13、`internal_gaps`（码日）、`tail_missing_codes`、`suspended_with_evidence_code_days`（兼容旧名 `suspended_or_no_trade_code_days` 同值）、`suspension_evidence_present`、`channels`/`primary_failed_codes`/`fallback_codes`（源自 `data/hk/kline.meta.json` sidecar，日期口径仍以 `kline.csv` 本身为准）。停牌只认可靠证据文件 `data/hk/suspensions.json`（HKEX 停牌公告记录，格式见脚本注释）：仅凭单股无 bar 不认定停牌、无证据缺 bar 按未核实缺口降级 |
 | `a_consensus` | 周刷 + 日常缓存重算 | 齐至数据日也只标 `cached`（不是当日新拉）；覆盖不齐 → `degraded` |
 | `hk_consensus` | GHA 日刷仓库快照，3 天新鲜窗 | 窗内 → `cached`；最旧快照超窗 → `degraded` |
 | `em_board_baseline` | 静态手动 | 只报可验证的完整性，`latest_data_date` 为 `null`（基线没有日期字段） |
@@ -133,7 +133,7 @@
 - `run_daily.py` 每天步调用 `build_hk_kline.py <day>`（不再有 STALE 跳过；`--hk-full` 可强制全量）。增量优先复用当天 `fetch_hk` 已落盘的同口径原始日线（`data/hk/raw_daily/<code>.csv`，拼快照之前存的源序列），通过衔接校验才用；否则 tushare `hk_daily` 主源、腾讯兜底拉原始 bar，收益在源序列内计算，**绝不拼当日快照**。按 `(hk_code,date)` 去重幂等合并、原子写表；逐股失败保旧行，一只不剩才非零退出且不写文件；新旧 pct 大面积冲突（口径不一致）整股拒绝合并并留痕。
 - 距上次全量 >30 天（或无表/无 meta/显式 `--full`）自动升级为周期全量校正：深拉重算后安全合并（拉不到的股票保留旧行，不丢历史）。
 - 每次成功写表同时写 `data/hk/kline.meta.json`：模式、逐股通道（主源失败/备用接管/缓存复用）、缺口前后计数、冲突数，供 `status.json` 透出（meta 不入库、不发布）。
-- 缺口判定：内部缺口 = 存量区间内的应有交易日缺 bar；尾部缺口 = 未齐至应有交易日；源序列覆盖该日却无 bar 且其余股该日都有 → 停牌/无交易单列，不伪造、不算缺口；日历未覆盖年份只标未知。
+- 缺口判定：内部缺口 = 存量区间内的应有交易日缺 bar；尾部缺口 = 未齐至应有交易日；停牌只有证据文件 `data/hk/suspensions.json` 明示（HKEX 公告记录）时才单列、不算缺口——仅凭「某股无 bar、其余股齐全」或源序列跨越该日**不能**认定停牌，无证据一律按未核实缺口计数降级，防止静默成功；日历未覆盖年份只标未知。证据文件不入库，缺失即空证据（安全方向）。
 
 **生产回补（合并发布后在服务器上一次性执行，本地 clone 没有 `data/hk/kline.csv`，不要拿本机样本顶替）：**
 
@@ -150,7 +150,7 @@ curl -s https://jst-well-dan.github.io/gs50-dashboard/status.json | grep -A3 hk_
 **回滚：** 代码回滚 = revert 本次提交并随下一轮 `git pull` 生效（`.gitignore` 未动、`data/` 不入库，服务器数据文件不受 git 回滚影响）；数据回滚 = 用上面的 `.bak` 覆盖 `data/hk/kline.csv`、删 `data/hk/kline.meta.json` 后重跑 `build_status.py`（状态会如实回到补洞前，不冒充）。页面无需重出：`docs/` 是按日快照，回补日线只影响之后生成的归档页港股中位序列。
 ⚠️ 本地 clone 不含 `data/` 日频产物，在 clone 里生成会如实显示 `missing`——不要把该样本当生产状态发布；
 生产机（server/GHA cache）带全量 `data/` 首跑即重生成真实状态。演练：`python -m unittest discover -s tests -v`。
-港交所日历内嵌表当前覆盖 2025–2026 年（`scripts/hk_calendar.py`，源自 HKEX 官方 Stock Connect 交易日历 PDF）：**2027 年开始前必须按新一年 HKEX 官方日历续表**，否则 `hk_kline` 会如实降级为 `calendar_unknown`（不误判缺口，但也不冒充成功）。
+港交所日历内嵌表覆盖 2025–2027 年（`scripts/hk_calendar.py`，源自 HKEX **证券市场**假期官方通告——2025: CT/063/24（17/05/2024）、2026: CT/075/25（02/06/2025）、2027: CT/077/26（01/06/2026），逐项核对无误；不是互联互通开放日口径，南向关闭日（内地节假日）港股仍是交易日）：**2028 年开始前必须按新一年 HKEX 证券市场通告续表**，否则 `hk_kline` 会如实降级为 `calendar_unknown`（不误判缺口，但也不冒充成功）。来源链接见 `hk_calendar.py` 文件头。
 
 ---
 
