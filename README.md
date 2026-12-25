@@ -94,7 +94,8 @@ python scripts/fetch_consensus.py 20261030 --force --window=250
 for d in $(ls data/mkt | sed 's/.csv//'); do python scripts/fetch_consensus.py $d --offline --force; done
 
 # ③ 港股：日线补到最新，再由「最近一份真实快照」按日推导
-python scripts/build_hk_kline.py 20261030 --force   # 日线（含未复权收盘 raw）补到最新
+python scripts/build_hk_kline.py 20261030           # 日线每日增量补到应有交易日（含未复权收盘 raw）；--full 强制周期全量校正，--dry-run 只报缺口
+python scripts/build_hk_kline.py 20261030 --force   # 兼容旧用法：强制刷新（增量已每天跑，这条一般不用）
 python scripts/backfill_hk.py            # 只补 hk/ 里缺的交易日
 python scripts/backfill_hk.py --all      # 连已有真实快照的日子也补（只填空列，不覆盖真值）
 
@@ -182,7 +183,8 @@ scripts/
   theme_data.py             行情数据层（通达信官网盘后包 / 腾讯行情 / 腾讯 K 线 / 港股 / tushare daily_basic）
   fetch_hk.py               港股 13 家：快照 + 日线 + 共识 NTM PE
   fetch_consensus.py        A 股卖方共识 NTM（tushare report_rc，口径按「那天」算）
-  build_hk_kline.py         港股 13 家日线收益长表 → data/hk/kline.csv（归档页的港股中位靠它）
+  build_hk_kline.py         港股 13 家日线收益长表 → data/hk/kline.csv（每日增量 + 30 天周期全量校正；归档页港股中位靠它）
+  hk_calendar.py            港交所证券市场日历内嵌表（2025–2027，半日市算交易日；源自 HKEX 证券市场假期通告 CT/063/24、CT/075/25、CT/077/26，逐年续表）
   backfill_hk.py            历史日的港股快照「近似回补」（日收益链 × 最近真实快照的水平）
   build_gs50_dashboard.py   出单日页面（--out / --summary 指定输出）
   build_archive.py          历史归档页（读 docs/data/*.json）
@@ -196,7 +198,9 @@ data/
   kline/daily.csv           名单 + 基准日线（前复权，长表）
   consensus/YYYYMMDD.csv    A 股 NTM 共识（FY1/FY2 中位、覆盖机构数）
   hk/YYYYMMDD.csv           港股 13 家（快照 + 日线派生指标 + NTM 共识）
-  hk/kline.csv              港股 13 家日收益长表（hk_code,date,pct,amount_yi；最近 260 个交易日）
+  hk/kline.csv              港股 13 家日收益长表（hk_code,date,pct,amount_yi,raw；最近 260 个交易日）
+  hk/kline.meta.json        日线 sidecar（源通道/主源失败/备用接管/缺口计数，不入库，供 status.json 透出）
+  hk/raw_daily/<code>.csv   当天 fetch_hk 拉到的原始日线缓存（源序列原样，供增量复用，不拼快照）
   em_cons.csv               东财 AI 概念板块成分（77 板块 / 12,729 条，静态基线）
   em_board_stats.csv        板块 → AI 层/细分 的映射与规模（静态）
 .cache/
@@ -265,7 +269,7 @@ deploy.bat                  双击 commit + push 到 GitHub
   amt_20d, amt_mult, ret5, ret10, ret20, ret_all, dist_hi60, dist_lo250, sigma60, turnover,
   float_mcap_yi, spark, basis, approx`（`basis` = `snapshot` 真实快照 / `raw` 未复权收盘还原 / `chain` 日收益链近似）
 - `data/kline/daily.csv`：`code, date, open, close, high, low, volume`（前复权长表）
-- `data/hk/kline.csv`：`hk_code, date, pct, amount_yi, raw`（`pct` 除净口径日收益；`raw` 未复权收盘，市值/PE 用）
+- `data/hk/kline.csv`：`hk_code, date, pct, amount_yi, raw`（`pct` 除净口径日收益；`raw` 未复权收盘，市值/PE 用）。每日增量按港交所日历对齐应有交易日（半日市也算），补内部/尾部缺口后幂等合并；>30 天自动全量校正；逐股失败保旧。`status.json` 的 `hk_kline` 按同一日历核 13 股覆盖与缺口，通道切换见其 `detail.channels/fallback_codes`。生产回补与回滚步骤见 STATUS.md「港股日线每日增量与周期全量校正」。
 - `data/gs50.csv`：`name_cn, name_en, gs_ticker, lists, ai_layer, ai_sector, market, a_code6,
   hk_code, trackable`
 

@@ -161,6 +161,111 @@ class TestBuildStatus(unittest.TestCase):
         build_status.validate_file(out, root=self.root)
         self.assertEqual(build_status.main(["--root", self.root, "--check", out]), 0)
 
+    def test_hk_kline_tail_gap_judged_by_hk_calendar(self):
+        # 数据日 12-23（周三，港股交易日）；日线只到 12-22 → 按应有交易日判尾部缺口
+        _w(self.root, "data/hk/kline.csv",
+           "hk_code,date,pct\n00700,2026-12-21,1.0\n00700,2026-12-22,1.1\n")
+        s = by_id(self.build())["hk_kline"]
+        self.assertEqual(s["status"], "degraded")
+        self.assertEqual(s["reason_code"], "lagging")
+        self.assertEqual(s["latest_data_date"], "2026-12-22")
+        self.assertEqual(s["detail"]["expected_last_trading_day"], "2026-12-23")
+        self.assertEqual(s["detail"]["tail_missing_codes"], ["00700"])
+        self.assertEqual(s["detail"]["codes_at_expected"], 0)
+
+    def test_hk_kline_success_when_data_day_is_hk_holiday(self):
+        # A 股数据日 12-25（港股圣诞休市）：齐至上一港股交易日 12-24（半日市）即算齐
+        _w(self.root, "data/hk/kline.csv",
+           "hk_code,date,pct\n00700,2026-12-23,1.0\n00700,2026-12-24,0.5\n")
+        p = build_status.build_status(self.root, data_day="20261225", now=NOW)
+        s = by_id(p)["hk_kline"]
+        self.assertEqual(s["status"], "success")
+        self.assertEqual(s["latest_data_date"], "2026-12-24")
+        self.assertEqual(s["detail"]["expected_last_trading_day"], "2026-12-24")
+        self.assertFalse(s["detail"]["data_day_is_hk_trading_day"])
+        build_status.validate_payload(p, root=self.root)   # 发布校验放行这一例外
+
+    def test_hk_kline_internal_gap_degraded(self):
+        _w(self.root, "data/hk/kline.csv",
+           "hk_code,date,pct\n00700,2026-12-21,1.0\n00700,2026-12-23,1.1\n")
+        s = by_id(self.build())["hk_kline"]
+        self.assertEqual(s["status"], "degraded")
+        self.assertEqual(s["reason_code"], "gaps_present")
+        self.assertEqual(s["detail"]["internal_gaps"], 1)   # 缺 12-22 一个码日
+
+    def test_hk_kline_calendar_unknown_not_success(self):
+        _w(self.root, "data/hk/kline.csv",
+           "hk_code,date,pct\n00700,2030-01-02,1.0\n")
+        p = build_status.build_status(self.root, data_day="20300102", now=NOW)
+        s = by_id(p)["hk_kline"]
+        self.assertEqual(s["status"], "degraded")
+        self.assertEqual(s["reason_code"], "calendar_unknown")
+        self.assertFalse(s["detail"]["calendar_known"])
+
+    def test_hk_kline_fallback_visible_and_still_publishes(self):
+        _w(self.root, "data/hk/kline.meta.json", json.dumps({
+            "version": 1, "target_day": DAY, "mode": "incremental",
+            "codes": {"00700": {"source": "腾讯 hkfqkline", "primary_failed": True,
+                                "fallback_used": True, "fetched_first": "2026-12-23",
+                                "fetched_last": "2026-12-23"}}}))
+        p = self.build()
+        s = by_id(p)["hk_kline"]
+        self.assertEqual(s["status"], "degraded")          # 全员备用接管 → 合法降级
+        self.assertEqual(s["reason_code"], "fallback_channel")
+        self.assertEqual(s["detail"]["channels"], {"tencent": 1})
+        self.assertEqual(s["detail"]["primary_failed_codes"], ["00700"])
+        self.assertEqual(s["detail"]["fallback_codes"], ["00700"])
+        out = os.path.join(self.root, "docs", "status.json")
+        build_status.write_status(self.root, out, now=NOW)  # 降级内容照常发布
+        self.assertTrue(os.path.exists(out))
+
+    def _hk_two_codes(self, with_evidence):
+        gs2 = GS50 + "阿里,Alibaba,9988 HK,X,App,Ecom,HK,,09988,True\n"
+        _w(self.root, "data/gs50.csv", gs2)
+        _w(self.root, "data/hk/kline.csv",
+           "hk_code,date,pct\n00700,2026-12-21,1.0\n00700,2026-12-22,1.0\n00700,2026-12-23,1.0\n"
+           "09988,2026-12-21,1.0\n09988,2026-12-23,1.0\n")   # 09988 缺 12-22 那根
+        # meta 的 fetched 区间跨越 12-22、另一股齐全——按收尾口径这**不构成**停牌证据
+        _w(self.root, "data/hk/kline.meta.json", json.dumps({
+            "version": 1, "target_day": DAY, "mode": "full", "codes": {
+                "00700": {"source": "tushare hk_daily", "fetched_first": "2026-12-21",
+                          "fetched_last": "2026-12-23"},
+                "09988": {"source": "tushare hk_daily", "fetched_first": "2026-12-21",
+                          "fetched_last": "2026-12-23"}}}))
+        if with_evidence:
+            _w(self.root, "data/hk/suspensions.json", json.dumps({
+                "source": "HKEX announcement (test fixture)", "as_of": "2026-12-23",
+                "suspensions": {"09988": ["2026-12-22"]}}))
+
+    def test_hk_kline_suspended_day_not_counted_as_gap(self):
+        self._hk_two_codes(with_evidence=True)   # 有可靠停牌证据 → 不算缺口
+        p = self.build()
+        s = by_id(p)["hk_kline"]
+        self.assertEqual(s["status"], "success")
+        self.assertEqual(s["detail"]["internal_gaps"], 0)
+        self.assertEqual(s["detail"]["suspended_with_evidence_code_days"], 1)
+        self.assertEqual(s["detail"]["suspended_or_no_trade_code_days"], 1)   # 兼容旧名同值
+        self.assertTrue(s["detail"]["suspension_evidence_present"])
+        self.assertEqual(s["detail"]["channels"], {"tushare": 2})
+        build_status.validate_payload(p, root=self.root)
+
+    def test_hk_kline_single_stock_missing_without_evidence_is_gap(self):
+        # 同样的数据形状但无停牌证据：单股漏数按未核实缺口降级，绝不静默成功
+        self._hk_two_codes(with_evidence=False)
+        s = by_id(self.build())["hk_kline"]
+        self.assertEqual(s["status"], "degraded")
+        self.assertEqual(s["reason_code"], "gaps_present")
+        self.assertEqual(s["detail"]["internal_gaps"], 1)
+        self.assertEqual(s["detail"]["suspended_with_evidence_code_days"], 0)
+        self.assertFalse(s["detail"]["suspension_evidence_present"])
+
+    def test_validate_rejects_hk_success_with_gaps(self):
+        p = self.build()
+        hk = [s for s in p["sources"] if s["id"] == "hk_kline"][0]
+        hk["detail"]["internal_gaps"] = 2
+        with self.assertRaises(ValueError):
+            build_status.validate_payload(p, root=self.root)
+
     def test_validate_rejects_mismatch_incomplete_and_sensitive(self):
         p = self.build()
         bad_day = json.loads(json.dumps(p))

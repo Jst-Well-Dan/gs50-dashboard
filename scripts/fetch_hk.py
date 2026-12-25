@@ -176,6 +176,31 @@ def kline_tencent(code):
     return pd.DataFrame(recs)
 
 
+RAW_CACHE_DIR = "hk/raw_daily"   # 当天原始日线缓存：给 build_hk_kline 复用同口径源序列（不拼快照）
+
+
+def save_raw_cache(code, kl, src, end_day=None):
+    """把本轮拉到的源日线序列落盘（date,close,raw,amount_yi,src）。
+    只存源接口返回的 bar：end_day 给定时截断其后日期；当日快照补的那根收尾 bar
+    由调用方在拼接**之前**调用本函数存盘，绝不进缓存（拼快照造假的口子堵死）。"""
+    if kl is None or kl.empty:
+        return
+    out = kl.copy()
+    if end_day:
+        iso = f"{end_day[:4]}-{end_day[4:6]}-{end_day[6:]}" if len(end_day) == 8 else end_day
+        out = out[out.date.astype(str) <= iso]
+    if out.empty:
+        return
+    if "raw" not in out.columns:
+        out["raw"] = float("nan")
+    out["src"] = src
+    out = out[[c for c in ("date", "close", "raw", "amount_yi", "src") if c in out.columns]]
+    os.makedirs(RAW_CACHE_DIR, exist_ok=True)
+    tmp = os.path.join(RAW_CACHE_DIR, f".{code}.tmp.csv")
+    out.to_csv(tmp, index=False, encoding="utf-8-sig")
+    os.replace(tmp, os.path.join(RAW_CACHE_DIR, f"{code}.csv"))
+
+
 def _call_timeout(fn, secs):
     """给可能卡死的 HTTP 调用套个硬超时（yfinance 卡住时不会自己返回）"""
     box = {}
@@ -399,6 +424,10 @@ def run(day=None, with_consensus=True, consensus_only=False, publish=False, pe_o
         kl, src = kline_tushare(c, day), "tushare hk_daily"
         if kl.empty:                                   # 代理抽风时退回腾讯前复权
             kl, src = kline_tencent(c), "腾讯 hkfqkline"
+        try:                                           # 源序列先落缓存（拼快照之前），当日增量直接复用
+            save_raw_cache(c, kl, src, end_day=day)
+        except Exception:                              # noqa: BLE001 —— 缓存只是优化，失败不阻断当日快照
+            pass
         iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
         if not kl.empty and kl.date.iloc[-1] < iso and row["price"]:
             # tushare 港股当天要 T+1 才出，腾讯日线也可能停在昨天 → 用快照补今天的收尾一根，

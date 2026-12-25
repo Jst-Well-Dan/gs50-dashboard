@@ -10,7 +10,9 @@
 
 流水线（每一步都是独立脚本，可以单独跑）：
     1 theme_data.py all <day>          盘后包 + 回补历史 + A 股快照 + 日线 + 港股
-    1b build_hk_kline.py <day>         港股 13 家日线收益长表（归档页的港股中位靠它，5 天内不重拉）
+    1b build_hk_kline.py <day>         港股 13 家日线收益长表：每日增量必跑（复用当天 fetch_hk
+                                     原始日线缓存优先、否则接口增量），距上次全量 >30 天自动升级
+                                     周期全量校正；--hk-full 可强制全量。失败保旧、不写坏表
     2 fetch_consensus.py <day> --offline  A 股卖方共识 → PE_NTM（只按 .cache/ 重算，秒级，不联网；
                                        全刷在周六 run_weekly.sh，官方 report_rc 1 次/分钟 ≈ 41 分钟）
     3 build_gs50_dashboard.py <day>    → docs/<day>.html（+ docs/data/<day>.json 摘要）
@@ -129,7 +131,10 @@ def main():
             steps = steps[2:]
         if "--no-hk" not in flags:
             steps.append(("港股 13 家", [td, "hk", day]))
-            steps.append(("港股日线（归档用）", [os.path.join("scripts", "build_hk_kline.py"), day]))
+            hk_args = [os.path.join("scripts", "build_hk_kline.py"), day]
+            if "--hk-full" in flags:
+                hk_args.append("--full")
+            steps.append(("港股日线（归档用）", hk_args))
         # A 股快照：腾讯实时自带数据日期，snap 会自己判断——对得上 day 就直接落盘（含基准指数），
         # 对不上（补历史日 / 云端延迟到次日）就改走 tushare daily_basic，不会把今天收盘写成那天的。
         steps += [("A 股快照", [td, "snap", day]),
