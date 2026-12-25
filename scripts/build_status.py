@@ -35,6 +35,11 @@ import os
 import re
 import sys
 
+try:
+    import hk_calendar as _hk_calendar
+except Exception:  # noqa: BLE001 —— 日历模块缺失时港股日线一律按未知降级，不猜交易日
+    _hk_calendar = None
+
 CST = dt.timezone(dt.timedelta(hours=8))   # 北京时间，与 build_gs50_dashboard.py 一致
 SCHEMA_VERSION = 1
 HK_CONS_FRESH_DAYS = 3                      # 与 fetch_hk.consensus() 的 FRESH_DAYS 对齐（共识新鲜窗）
@@ -132,11 +137,12 @@ def _expected_counts(root):
         with open(path, encoding="utf-8-sig", newline="") as fh:
             rows = list(csv.DictReader(fh))
     except (OSError, csv.Error):
-        return None, None, []
+        return None, None, [], []
     a_codes = [(r.get("a_code6") or "").strip() for r in rows if r.get("market") == "A"]
     a_codes = [c for c in a_codes if c]
-    hk_n = sum(1 for r in rows if r.get("market") == "HK")
-    return (len(a_codes) or None), (hk_n or None), a_codes
+    hk_codes = [(r.get("hk_code") or "").strip() for r in rows if r.get("market") == "HK"]
+    hk_codes = [c for c in hk_codes if c]
+    return (len(a_codes) or None), (len(hk_codes) or None), a_codes, hk_codes
 
 
 def check_tdx(root, data_day):
@@ -294,7 +300,11 @@ def check_hk_quote(root, data_day, hk_expected):
     hist_src = sorted({(r.get("hist_src") or "").strip() for r in rows if (r.get("hist_src") or "").strip()})
     basis = sorted({(r.get("basis") or "").strip() for r in rows if (r.get("basis") or "").strip()})
     detail = {"file": f"data/hk/{day_str}.csv", "rows": len(rows), "expected": hk_expected,
-              "hist_src": hist_src, "basis": basis}
+              "hist_src": hist_src, "basis": basis,
+              "hk_calendar_known": bool(_hk_calendar and _hk_calendar.calendar_known(data_day)),
+              "hk_trading_day": (_hk_calendar.is_trading_day(data_day)
+                                 if _hk_calendar else None),
+              "hk_half_day": (bool(_hk_calendar and _hk_calendar.is_half_day(data_day)))}
     if not ok or not rows:
         return _src("hk_quote", name, cadence, rel,
                     "failed", day_date, "artifact_unreadable", "港股当日产物存在但不可读或为空。", detail)
@@ -311,30 +321,151 @@ def check_hk_quote(root, data_day, hk_expected):
                 "success", day_date, "ok", "数据日港股产物已落盘且家数齐。", detail)
 
 
-def check_hk_kline(root, data_day, hk_expected):
+def _long_table_dates(path, code_col, date_col, codes, data_day):
+    """长表 → ({code: set[date]}, ok)，只收 ≤ data_day 的日期（与 _long_table_latest 同口径）。"""
+    per_code = {}
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if reader.fieldnames is None or code_col not in reader.fieldnames or date_col not in reader.fieldnames:
+                return {}, False
+            for r in reader:
+                code = (r.get(code_col) or "").strip()
+                if not code or (codes and code not in codes):
+                    continue
+                d = _parse_day(r.get(date_col))
+                if d and (data_day is None or d <= data_day):
+                    per_code.setdefault(code, set()).add(d)
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return {}, False
+    return per_code, True
+
+
+def _read_hk_meta(root):
+    """build_hk_kline 写出的源通道 sidecar（data/hk/kline.meta.json）。
+    只用来透出主源失败/备用接管/缓存复用，日期与覆盖一律以 kline.csv 本身为准。"""
+    try:
+        with open(os.path.join(root, "data", "hk", "kline.meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) and isinstance(meta.get("codes"), dict) else None
+
+
+def check_hk_kline(root, data_day, hk_expected, hk_codes=None):
     rel = "data/hk/kline.csv"
     path = os.path.join(root, "data", "hk", "kline.csv")
     name, cadence = "港股日线收益长表（tushare hk_daily 主 / 腾讯兜底）", "daily_trading_day"
     if not os.path.exists(path):
         return _src("hk_kline", name, cadence, rel,
                     "missing", None, "artifact_missing", "没有找到港股日线长表产物，归档页港股中位无源。")
-    per_code, ok = _long_table_latest(path, "hk_code", "date", None, data_day)
-    if not ok or not per_code:
+    expected_codes = list(hk_codes or [])
+    dates_by, ok = _long_table_dates(path, "hk_code", "date",
+                                     set(expected_codes) if expected_codes else None, data_day)
+    if not ok or not dates_by:
         return _src("hk_kline", name, cadence, rel,
                     "failed", None, "artifact_unreadable", "港股日线长表存在但不可读或没有有效日期。")
-    latest = max(per_code.values())
-    detail = {"codes": len(per_code), "expected": hk_expected,
-              "codes_at_latest": sum(1 for d in per_code.values() if d == latest)}
-    lagging = [c for c, d in per_code.items() if d < latest]
-    if data_day and latest < data_day:
+    per_code_latest = {c: max(ds) for c, ds in dates_by.items()}
+    latest = max(per_code_latest.values())
+    if not expected_codes:
+        expected_codes = sorted(dates_by)
+    n_exp = len(expected_codes)
+    exp_last = (_hk_calendar.last_trading_day(data_day)
+                if _hk_calendar and data_day else None)
+    calendar_known = bool(exp_last) or bool(
+        _hk_calendar and data_day and _hk_calendar.calendar_known(data_day))
+    present_by_date = {}
+    for c in expected_codes:
+        for d in dates_by.get(c, ()):
+            present_by_date[d] = present_by_date.get(d, 0) + 1
+    # 源通道与停牌判定都靠 meta 的 fetched 区间；meta 缺失就不判停牌（宁可标缺口）
+    meta = _read_hk_meta(root)
+    meta_codes = meta["codes"] if meta else {}
+    spans = {}
+    for c, v in meta_codes.items():
+        if isinstance(v, dict):
+            f, l = _parse_day(v.get("fetched_first")), _parse_day(v.get("fetched_last"))
+            if f and l:
+                spans[str(c)] = (f, l)
+
+    def _suspended(code, day):
+        span = spans.get(code)
+        return bool(span and span[0] <= day <= span[1]
+                    and present_by_date.get(day, 0) >= max(1, n_exp - 1))
+
+    internal_gaps, suspended_days, unknown_spans = 0, 0, False
+    if _hk_calendar:
+        for c in expected_codes:
+            have = dates_by.get(c, set())
+            if not have:
+                continue
+            days, complete = _hk_calendar.trading_days(min(have), max(have))
+            unknown_spans = unknown_spans or not complete
+            for day in days:
+                if day not in have:
+                    if _suspended(c, day):
+                        suspended_days += 1
+                    else:
+                        internal_gaps += 1
+    else:
+        unknown_spans = True
+    tail_missing, codes_at_exp = [], 0
+    if exp_last:
+        for c in expected_codes:
+            if exp_last in dates_by.get(c, set()):
+                codes_at_exp += 1
+            elif _suspended(c, exp_last):
+                suspended_days += 1
+            else:
+                tail_missing.append(c)
+    channels, primary_failed, fallback = {}, [], []
+    for c in expected_codes:
+        v = meta_codes.get(c)
+        if not isinstance(v, dict):
+            channels["unknown"] = channels.get("unknown", 0) + 1
+            continue
+        src = str(v.get("source") or "unknown")
+        key = src.split(":")[-1]
+        key = ("tushare" if key.startswith("tushare") else
+               "tencent" if key.startswith("腾讯") else "unknown")
+        channels[key] = channels.get(key, 0) + 1
+        if v.get("primary_failed"):
+            primary_failed.append(c)
+        if v.get("fallback_used"):
+            fallback.append(c)
+    detail = {"codes": len(dates_by), "expected": hk_expected,
+              "codes_at_latest": sum(1 for d in per_code_latest.values() if d == latest),
+              "codes_at_expected": codes_at_exp, "expected_codes": n_exp,
+              "expected_last_trading_day": _fmt_iso(exp_last),
+              "data_day_is_hk_trading_day": (exp_last == data_day) if exp_last else None,
+              "calendar_known": calendar_known, "unknown_calendar_spans": unknown_spans,
+              "internal_gaps": internal_gaps, "tail_missing_codes": tail_missing,
+              "suspended_or_no_trade_code_days": suspended_days,
+              "channels": channels, "primary_failed_codes": primary_failed,
+              "fallback_codes": fallback}
+    if meta:
+        detail["meta_target_day"] = str(meta.get("target_day") or "") or None
+        detail["meta_mode"] = str(meta.get("mode") or "") or None
+    if not calendar_known or unknown_spans:
         return _src("hk_kline", name, cadence, rel,
-                    "degraded", latest, "lagging",
-                    "港股日线最新日期早于数据日（港股休市或拉数滞后，从产物无法区分）。", detail)
-    if lagging or (hk_expected and len(per_code) < hk_expected):
+                    "degraded", latest, "calendar_unknown",
+                    "港交所日历未覆盖该区间年份，无法按应有交易日判定港股日线缺口（不猜）。", detail)
+    if internal_gaps:
         return _src("hk_kline", name, cadence, rel,
-                    "degraded", latest, "partial_codes", "港股日线覆盖不齐。", detail)
+                    "degraded", latest, "gaps_present",
+                    f"港股日线存在 {internal_gaps} 个历史内部缺口（码日，按港交所日历核）。", detail)
+    if tail_missing:
+        code = "lagging" if latest < exp_last else "partial_codes"
+        reason = ("港股日线尾部缺口：未齐至应有交易日。" if code == "lagging"
+                  else "港股日线覆盖不齐：部分名单股缺应有交易日那根。")
+        return _src("hk_kline", name, cadence, rel, "degraded", latest, code, reason, detail)
+    if fallback and len(fallback) >= n_exp:
+        return _src("hk_kline", name, cadence, rel,
+                    "degraded", latest, "fallback_channel",
+                    "主源整轮未供数，全部名单股由备用通道接管（数据齐全，主源状态见 channels）。", detail)
     return _src("hk_kline", name, cadence, rel,
-                "success", latest, "ok", "港股日线齐至最新日期。", detail)
+                "success", latest, "ok",
+                "港股日线齐至应有交易日（半日市计交易日，按港交所日历核；通道明细见 channels）。", detail)
 
 
 def check_hk_consensus(root, data_day, hk_expected):
@@ -405,7 +536,7 @@ CHECKS = [
     ("a_share_kline", lambda root, dd, ctx: check_a_kline(root, dd, ctx[2], ctx[0])),
     ("a_consensus", lambda root, dd, ctx: check_a_consensus(root, dd, ctx[0])),
     ("hk_quote", lambda root, dd, ctx: check_hk_quote(root, dd, ctx[1])),
-    ("hk_kline", lambda root, dd, ctx: check_hk_kline(root, dd, ctx[1])),
+    ("hk_kline", lambda root, dd, ctx: check_hk_kline(root, dd, ctx[1], ctx[3] if len(ctx) > 3 else [])),
     ("hk_consensus", lambda root, dd, ctx: check_hk_consensus(root, dd, ctx[1])),
     ("em_board_baseline", lambda root, dd, ctx: check_em_baseline(root)),
 ]
@@ -475,6 +606,7 @@ def build_status(root, data_day=None, now=None):
             "页面日期不冒充分源成功：每源单独给出 latest_data_date，滞后/缺失如实标 degraded/missing。",
             "共识为慢变量：A 股走周刷缓存按日重算、港股走 3 天新鲜窗的仓库快照，供给方式即 cached。",
             "本地 clone 不含 data/ 日频产物，在 clone 里生成会显示 missing；生产机带全量 data/ 首跑后即为真实状态。",
+            "港股日线按港交所日历核应有交易日（半日市算交易日，A/H 休市分开）；日历未覆盖年份标 calendar_unknown 降级，不猜缺口。hk_kline.detail.channels/primary_failed_codes/fallback_codes 透出来源通道（数据齐全时 success 也在 detail 里可见备用接管）。",
         ],
     }
 
@@ -518,7 +650,16 @@ def validate_payload(payload, root=None, require_latest_page=False):
         if latest is not None and _parse_day(latest) is None:
             fail(f"status.json 源 {s.get('id')} latest_data_date 不可解析")
         if s["status"] == "success" and s["id"] in DAILY and _fmt_iso(dd) != latest:
-            fail(f"status.json 源 {s['id']} 标 success 但日期不是数据日")
+            # 港股日线例外：数据日是港股休市日（A 开 H 休）时，齐至上一港股交易日即成功；
+            # 日历未知年份不许标 success（校验时按同一本港交所日历复核，不信自报）
+            if not (s["id"] == "hk_kline" and _hk_calendar is not None and dd is not None
+                    and _hk_calendar.last_trading_day(dd) is not None
+                    and _fmt_iso(_hk_calendar.last_trading_day(dd)) == latest):
+                fail(f"status.json 源 {s['id']} 标 success 但日期不是数据日")
+        if s["id"] == "hk_kline" and s["status"] == "success":
+            det = s.get("detail") if isinstance(s.get("detail"), dict) else {}
+            if det.get("internal_gaps") or det.get("tail_missing_codes"):
+                fail("status.json 源 hk_kline 标 success 但 detail 显示仍有缺口")
     if payload.get("overall_status") not in STATUSES - {"cached"}:
         fail("status.json overall_status 不在词表内")
     text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
