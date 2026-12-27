@@ -1,11 +1,12 @@
 """港股 13 家日线收益长表 → data/hk/kline.csv（hk_code,date,pct,amount_yi,raw）
 
 为什么要这张表：`hk/YYYYMMDD.csv` 只是「当天快照」，每天一份，回看历史日时手里没有港股的历史截面，
-于是「港股 13 家中位涨跌」这条线只有从建库那天才开始有。这里用 tushare `hk_daily` 把 13 家的日线收益
-补回来，历史页就能和 A 股侧对称地算「港股中位 vs 恒生科技」。
+于是「港股 13 家中位涨跌」这条线只有从建库那天才开始有。这里用腾讯前复权日线 `hkfqkline` 把 13 家的日线收益
+维护成长表，历史页就能和 A 股侧对称地算「港股中位 vs 恒生科技」。
 
-为什么只存 pct 不存价格：`kline_tushare` 的前复权是「对齐到最新收盘」，每次重跑整体重新标定，
+为什么只存 pct 不存价格：前复权序列是「对齐到最新收盘」，每次重跑整体重新标定，
 价格并存会在增量合并的接缝处跳一下；日收益与标定无关，可以安全地增量合并。
+合并时若新行未带 `raw`（未复权收盘价）而旧行已有值，会保留旧行的历史 `raw`，避免覆盖丢失。
 
 更新口径（2026-12-25 起，方案三 P1）：
   · **每天增量**：不再有「5 天内不重拉」的 STALE 跳过（那是 12-22/23/24 三天缺口的成因：
@@ -181,6 +182,11 @@ def merge_frames(old, new):
     if rej_codes:
         new = new[~new.hk_code.isin(rej_codes)]
     merged = pd.concat([old, new], ignore_index=True).drop_duplicates(key, keep="last")
+    if "raw" in old.columns and "raw" in merged.columns:
+        old_raw = (old.drop_duplicates(key, keep="last")
+                   .set_index(key)["raw"])
+        m_idx = merged.set_index(key).index
+        merged["raw"] = merged["raw"].where(merged["raw"].notna(), old_raw.reindex(m_idx).to_numpy())
     return merged.sort_values(key).reset_index(drop=True), conflicts
 
 
@@ -197,23 +203,16 @@ def decide_mode(old_exists, meta, target_day, force_full):
 
 # ------------------------------------------------------------------ 原始日线取数
 def fetch_raw(code, day, bars):
-    """单只原始日线：tushare hk_daily 主源、腾讯兜底 → (kl, src, info)。
+    """单只原始日线：腾讯前复权日线 hkfqkline → (kl, src, info)。
     只返回源序列本身的 bar（date,close,amount_yi[,raw]），不拼当日快照。"""
-    target = dt.datetime.strptime(day, "%Y%m%d").date()
-    want = target - dt.timedelta(days=7)
+    del bars  # 腾讯 hkfqkline 固定拉 400 根前复权，保留签名兼容调用方
     info = {"primary_failed": False, "fallback_used": False}
-    kl = fetch_hk.kline_tushare(code, day, bars=bars)
-    src = "tushare hk_daily"
-    tail_ok = bool(kl is not None and not kl.empty and len(kl) >= 2
-                   and _d(kl.date.max()) and _d(kl.date.max()) >= want)
-    if not tail_ok:
+    kl = fetch_hk.kline_tencent(code)
+    src = "腾讯 hkfqkline"
+    if kl is not None and not kl.empty:
+        kl = kl[kl.date.astype(str).str.replace("-", "", regex=False) <= day]
+    if kl is None or kl.empty or len(kl) < 2:
         info["primary_failed"] = True
-        k2 = fetch_hk.kline_tencent(code)
-        if k2 is not None and not k2.empty:
-            k2 = k2[k2.date.astype(str).str.replace("-", "", regex=False) <= day]
-        if k2 is not None and not k2.empty and (kl is None or kl.empty
-                                                or str(k2.date.max()) > str(kl.date.max())):
-            kl, src, info["fallback_used"] = k2, "腾讯 hkfqkline", True
     return kl, src, info
 
 
@@ -351,7 +350,7 @@ def main(argv=None):
 
     if not frames:
         # 一只都没拉到：非零退出且不写文件——存量原样保留，绝不清空/覆盖
-        print("✗ 一只都没拉到，存量表保持不动（检查 tushare key / 网络）", file=sys.stderr)
+        print("✗ 一只都没拉到，存量表保持不动（检查腾讯 hkfqkline 接口 / 网络）", file=sys.stderr)
         return 2
 
     new = pd.concat(frames, ignore_index=True)

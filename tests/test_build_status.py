@@ -48,7 +48,7 @@ def make_normal(root):
     _w(root, f"data/consensus/{DAY}.csv",
        "code6,ntm_yi,date\n688256,100.0,20261223\n002371,50.0,20261223\n")
     _w(root, f"data/hk/{DAY}.csv",
-       "hk_code,price,pe_ttm,hist_src,basis\n00700,400.0,15.0,tushare hk_daily + 当日快照,snapshot\n")
+       "hk_code,price,pe_ttm,hist_src,basis\n00700,400.0,15.0,腾讯 hkfqkline + 当日快照,snapshot\n")
     _w(root, "data/hk/kline.csv", "hk_code,date,pct\n00700,2026-12-23,1.2\n")
     _w(root, "data/hk_consensus/00700.json",
        '{"cons_date": "2026-12-23", "fy0_eps": 28.37, "n_brokers": 36}\n')
@@ -160,6 +160,19 @@ class TestBuildStatus(unittest.TestCase):
         self.assertTrue(os.path.exists(out))
         build_status.validate_file(out, root=self.root)
         self.assertEqual(build_status.main(["--root", self.root, "--check", out]), 0)
+
+    def test_hk_quote_tencent_primary_is_success_and_partial_degraded(self):
+        _w(self.root, f"data/hk/{DAY}.csv",
+           "hk_code,price,pe_ttm,hist_src,basis\n00700,400.0,15.0,腾讯 hkfqkline,snapshot\n")
+        s = by_id(self.build())["hk_quote"]
+        self.assertEqual(s["status"], "success")
+        self.assertEqual(s["reason_code"], "ok")
+        # 仍保留真实质量告警：家数不全必须 degraded
+        gs2 = GS50 + "阿里,Alibaba,9988 HK,X,App,Ecom,HK,,09988,True\n"
+        _w(self.root, "data/gs50.csv", gs2)
+        s2 = by_id(self.build())["hk_quote"]
+        self.assertEqual(s2["status"], "degraded")
+        self.assertEqual(s2["reason_code"], "partial_coverage")
 
     def test_hk_kline_tail_gap_judged_by_hk_calendar(self):
         # 数据日 12-23（周三，港股交易日）；日线只到 12-22 → 按应有交易日判尾部缺口

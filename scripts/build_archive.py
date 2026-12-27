@@ -543,7 +543,7 @@ def build(docs_dir):
 <h2><span class="n">3</span>港股：13 家中位 vs 恒生科技</h2>
 <div class="chart">{bar_chart(rows, "hk_median", [("bench_hst", DIM, "恒生科技")], "港股")}</div>
 <p class="note">柱 = <b>13 家港股</b>当日中位涨跌；灰虚线 = 恒生科技（腾讯、阿里、小米、联想、地平线都是其成分，
-是这份名单港股侧最贴的同市场对照）。港股中位来自 <code>data/hk/kline.csv</code>（tushare hk_daily 逐股补的历史），
+是这份名单港股侧最贴的同市场对照）。港股中位来自 <code>data/hk/kline.csv</code>（腾讯 <code>hkfqkline</code> 前复权日线收益），
 有当日快照 <code>hk/YYYYMMDD.csv</code> 时以快照为准。</p>
 
 <h2><span class="n">4</span>逐日一览</h2>
