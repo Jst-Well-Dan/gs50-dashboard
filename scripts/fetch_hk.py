@@ -4,17 +4,10 @@
      1. 腾讯快照 qt.gtimg.cn/q=hk00700
           港股字段跟 A 股不一样（78 列）：f[3]=现价 f[32]=涨跌幅% f[37]=成交额(元)
           f[39]=PE(TTM) f[45]=总市值(亿) f[75]=币种
-         （tushare 没现成的港股快照可用：hk_dailybasic 在这个代理 unknown_api）
-     2. 日线：主源 tushare hk_daily（逐股拉，交易所口径，13 家 × 1~3 段 ≈ 1 分钟）
-          · 2026-12 起这个接口被降到 **1 次/分钟**（本账号积分掉了）。13 家 × 最多 3 段
-            = 39 次调用，等不起 → 本轮**首家失败即整体退腾讯**，不再逐家重试
-            （之前就是这个坑：8 次退避 × 8 分钟 → 一轮 5 小时 → systemd 90 分钟杀掉，页面永远出不来）
-          · 这个代理单次区间上限约 1 年，要 400 根就分段往回拉（每段 360 天，最多 3 段）
-          · hk_daily 本身是未复权价，但 pre_close / pct_chg 已经是除净口径
-            （腾讯 2025-05-16 除净日 pre_close 515.5 ≠ 前一日 close 520.0），
-            所以复权收益 = pct_chg 累乘，不需要 hk_daily_adj（这个代理 unknown_api）
-        兜底：腾讯 hkfqkline，一次 curl 拿 400 根前复权（代理抽风时用）
+     2. 日线：主源腾讯前复权日线 hkfqkline（一次 curl 拿 400 根前复权，免费无配额限制）
           → ret5/10/20/all、量能（当日 / 前 20 日均）、距 60 日高、250 日低、60 日 σ、40 日走势
+          · 2026-12-27 已彻底移除 tushare hk_daily 线路（账号被硬限 1 次/分钟 + 1 次/小时，
+            无法服务 13 家日更；历史需要时可从 git 历史找回）。
      3. Yahoo Finance（yfinance）earnings_estimate
           FY0/FY1 共识 EPS + 覆盖机构数 + 记价币种
           PE_NTM = 现价 / (w×FY0 + (1−w)×FY1)，w = 距本财年结束剩余天数 / 365
@@ -53,7 +46,6 @@ FALLBACK_FX = {"CNY": 1.18, "HKD": 1.0, "USD": 7.78}      # 1 单位外币 → H
 FRESH_DAYS = 3                                             # 共识缓存多久刷新一次（研报按季度更新）
 SNAP = "hk_consensus"                                      # 仓库内的共识快照目录（data/ 下，随 git 走）
 _yf_dead = []                                              # 本轮 Yahoo 已被 429：别再一家一家重试
-_hk_daily_down = [False]                                   # 本轮 hk_daily 已判不可用（限 1 次/分钟）：剩下 12 家直接走腾讯
 ORDER = ["date", "hk_code", "name", "price", "pct_chg", "amount_yi", "total_mv_yi",
          "pe_ttm", "pe_ntm", "n_brokers", "cons_date", "ntm_yi", "fy0_eps", "fy1_eps",
          "eps_ccy", "fy0_end", "yahoo_fwd_pe", "ccy", "hkd_cny", "hist_src", "amt_20d", "amt_mult",
@@ -95,65 +87,8 @@ def quote(codes):
     return out
 
 
-def kline_tushare(code, end_day, bars=400, max_seg=3):
-    """主源：tushare hk_daily（官方端点），返回 DataFrame[date, close(复权), amount_yi]
-
-    单次区间 ≈1 年上限 → 分段往回拉。未复权价 + 除净口径的 pct_chg →
-    复权序列 = pct_chg 累乘，最后对齐到最新收盘价（前复权）。
-
-    限 1 次/分钟，一次失败就置 _hk_daily_down，本轮剩下的直接返回空 → 调用方退腾讯。
-    """
-    if _hk_daily_down[0]:
-        return pd.DataFrame()
-    try:
-        import tushare_client as tc
-        pro = tc.pro()
-    except Exception as e:                                         # noqa: BLE001
-        print(f"    ✗ tushare 不可用 {repr(e)[:60]}")
-        return pd.DataFrame()
-    end = dt.datetime.strptime(end_day, "%Y%m%d").date()
-    frames = []
-    for _ in range(max_seg):
-        start = end - dt.timedelta(days=360)
-        try:
-            # 频率超限不睡 61 秒重试：这接口本身就限 1 次/分钟，睡也拉不完 13 家
-            df = tc.call(pro.hk_daily, ts_code=f"{code}.HK",
-                         start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
-                         tries=2, rate_limit_sleep=0)
-        except Exception as e:                                     # noqa: BLE001
-            print(f"    ✗ hk_daily {code} {repr(e)[:60]}")
-            if not _hk_daily_down[0]:
-                _hk_daily_down[0] = True
-                print("    ↺ hk_daily 本轮不再试（官方限 1 次/分钟）→ 13 家全走腾讯 hkfqkline")
-            break                                          # 剩下的段也不用拉了，直接交给腾讯
-
-        if df is not None and len(df):
-            frames.append(df)
-            # 段内最早日期贴着段起点 = 这一段被填满；明显晚于起点 = 已经到上市日，别再往回拉了
-            if df.trade_date.min() > (start + dt.timedelta(days=10)).strftime("%Y%m%d"):
-                break
-        if sum(len(f) for f in frames) >= bars:
-            break
-        end = start - dt.timedelta(days=1)
-    if not frames:
-        return pd.DataFrame()
-    d = pd.concat(frames).drop_duplicates("trade_date").sort_values("trade_date")
-    d = d[d.trade_date <= end_day]
-    chg = pd.to_numeric(d.pct_chg, errors="coerce").fillna(0) / 100
-    adj = (1 + chg).cumprod()
-    close = pd.to_numeric(d.close, errors="coerce")
-    if not len(adj) or not adj.iloc[-1]:
-        return pd.DataFrame()
-    adj = adj * close.iloc[-1] / adj.iloc[-1]                      # 对齐到最新收盘 = 前复权
-    return pd.DataFrame({"date": d.trade_date.astype(str).str.replace(
-                             r"(\d{4})(\d{2})(\d{2})", r"\1-\2-\3", regex=True),
-                         "close": adj.round(3).to_numpy(),
-                         "raw": close.round(3).to_numpy(),          # 未复权收盘：市值 / PE 要用真价，不能用前复权
-                         "amount_yi": (pd.to_numeric(d.amount, errors="coerce") / 1e8).round(2).to_numpy()})
-
-
 def kline_tencent(code):
-    """兜底：腾讯前复权日线 → DataFrame[date, close, amount_yi]（amount 万 → 亿）"""
+    """主源：腾讯前复权日线 → DataFrame[date, close, amount_yi]（amount 万 → 亿）"""
     try:
         d = json.loads(_curl(KLINE_URL.format(code)))["data"]["hk" + code]
     except Exception:                                              # noqa: BLE001
@@ -421,16 +356,16 @@ def run(day=None, with_consensus=True, consensus_only=False, publish=False, pe_o
             print(f"  ✗ 无快照 {c}")
             continue
         row = dict(date=day, hk_code=c, **q[c], hkd_cny=hkd_cny)
-        kl, src = kline_tushare(c, day), "tushare hk_daily"
-        if kl.empty:                                   # 代理抽风时退回腾讯前复权
-            kl, src = kline_tencent(c), "腾讯 hkfqkline"
+        iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+        kl, src = kline_tencent(c), "腾讯 hkfqkline"
+        if not kl.empty:
+            kl = kl[kl.date.astype(str) <= iso]
         try:                                           # 源序列先落缓存（拼快照之前），当日增量直接复用
             save_raw_cache(c, kl, src, end_day=day)
         except Exception:                              # noqa: BLE001 —— 缓存只是优化，失败不阻断当日快照
             pass
-        iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
         if not kl.empty and kl.date.iloc[-1] < iso and row["price"]:
-            # tushare 港股当天要 T+1 才出，腾讯日线也可能停在昨天 → 用快照补今天的收尾一根，
+            # 腾讯日线可能停在上一交易日或休市日 → 用快照补当天的收尾一根，
             # 否则 ret5/10/20 算到「昨天收盘」而当日涨跌是「今天」，口径对不上
             kl = pd.concat([kl, pd.DataFrame([dict(date=iso, close=row["price"],
                                                    amount_yi=row.get("amount_yi"))])],

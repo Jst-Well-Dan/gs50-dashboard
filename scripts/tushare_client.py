@@ -52,13 +52,12 @@ def _is_rate_limit(msg):
             or "额度" in msg or "抱歉，您每分钟" in msg)
 
 
-MIN_GAP = 2.5      # 秒/次；daily_basic / hk_daily 这类批量接口够用，report_rc 请用 call_official
+MIN_GAP = 2.5      # 秒/次；daily_basic 这类批量接口够用，report_rc 请用 call_official
 _last = [0.0]
 def call(fn, *a, tries=8, rate_limit_sleep=61, **kw):
     """调任意 pro.xxx，自动限速与退避。频率超限就退到 1 次/分钟，慢但不会被丢。
 
-    rate_limit_sleep=0：频率超限立即抛，不睡 61 秒。给「本身就限 1 次/分钟、退避也没用」
-    的接口用（例：2026-12 起降频的 hk_daily，退避 61s × tries 次 = 整轮跑死）。
+    rate_limit_sleep=0：频率超限立即抛，不睡 61 秒（避免硬限频接口整轮退避卡死）。
     """
     for i in range(tries):
         gap = time.time() - _last[0]

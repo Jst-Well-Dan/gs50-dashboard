@@ -2165,8 +2165,8 @@ PEG 会大到没有意义，别把 ◂ 箭头当成「真在 8%」。</p>
 <details class="fine"><summary>数据来源</summary><div class="body">
 <p>这 54 家不是组合，是<b>采样点</b>——用它读 AI 这条线在中国的温度、广度、轮动和与概念板块的背离。</p>
 <p>A 股 41 家用通达信盘后包（收盘价、成交额、涨跌停），市值 / PE_TTM / 换手 / 量比用 {quote_note}；
-港股 13 家：当日有腾讯快照就用快照（价格 / 总市值 / PE_TTM），历史日由 tushare <code>hk_daily</code> 未复权收盘还原；
-动量 / 量能 / 走势用 <code>hk_daily</code> 日线；前瞻 PE 用 Yahoo 卖方共识；
+港股 13 家：当日有腾讯快照就用快照（价格 / 总市值 / PE_TTM），历史日优先用 <code>hk/kline.csv</code> 既有未复权收盘还原（缺失则按日收益链近似回补）；
+动量 / 量能 / 走势用腾讯 <code>hkfqkline</code> 前复权日线；前瞻 PE 用 Yahoo 卖方共识；
 基准用腾讯指数（沪深300 / 创业板指 / 恒生科技）；
 成交额占比 = 名单（41 家 A 股）成交额 / A 股全市场成交额（<b>不含港股</b>）。</p>
 {hk_note}

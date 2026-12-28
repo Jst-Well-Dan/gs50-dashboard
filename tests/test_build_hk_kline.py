@@ -75,7 +75,7 @@ class HkKlineCase(unittest.TestCase):
                 raise v
             if isinstance(v, tuple):
                 return v
-            return v, "tushare hk_daily", {"primary_failed": False, "fallback_used": False}
+            return v, "腾讯 hkfqkline", {"primary_failed": False, "fallback_used": False}
         bk.fetch_raw = _fetch
 
     def read_kline(self):
@@ -210,13 +210,13 @@ class TestCacheAndModes(HkKlineCase):
             json.dump({"version": 1, "target_day": "20261224", "mode": "full",
                        "last_full_target_day": "20261224", "codes": {}}, fh)
         cache = series_for("00700", _DATES[:6])
-        cache["src"] = "tushare hk_daily"
+        cache["src"] = "腾讯 hkfqkline"
         write_csv("hk/raw_daily/00700.csv", cache)
 
         def fetch(code, day, bars_n):
             if code == "00700":
                 raise AssertionError("00700 应复用缓存，不应再拉接口")
-            return series_for(code, _DATES[:6]), "tushare hk_daily", \
+            return series_for(code, _DATES[:6]), "腾讯 hkfqkline", \
                 {"primary_failed": False, "fallback_used": False}
         bk.fetch_raw = fetch
         self.assertEqual(bk.main(["20261224"]), 0)
@@ -280,6 +280,27 @@ class TestMergeCaliber(unittest.TestCase):
         self.assertTrue(conflicts["00700"]["rejected"])
         pd.testing.assert_frame_equal(merged.reset_index(drop=True),
                                       old.reset_index(drop=True))
+
+    def test_kline_tushare_removed_and_fetch_raw_uses_tencent(self):
+        import unittest.mock as mock
+        self.assertFalse(hasattr(fetch_hk, "kline_tushare"))
+        sample = series_for("00700", _DATES)
+        with mock.patch.object(fetch_hk, "kline_tencent", return_value=sample) as m_tx:
+            kl, src, info = bk.fetch_raw("00700", "20261224", 80)
+        m_tx.assert_called_once_with("00700")
+        self.assertEqual(src, "腾讯 hkfqkline")
+        self.assertEqual(kl.date.max(), "2026-12-24")
+        self.assertFalse(info["primary_failed"])
+        self.assertFalse(info["fallback_used"])
+
+    def test_merge_preserves_existing_raw_when_new_is_nan(self):
+        old = bk.bars_to_pct(bars(_DATES[:4], [100, 101, 102, 103]), "00700")
+        new = bk.bars_to_pct(bars(_DATES[:5], [100, 101, 102, 103, 104]).drop(columns=["raw"]), "00700")
+        merged, _ = bk.merge_frames(old, new)
+        m = merged.set_index("date")
+        self.assertAlmostEqual(float(m.loc["2026-12-18", "raw"]), 101.0)
+        self.assertAlmostEqual(float(m.loc["2026-12-22", "raw"]), 103.0)
+        self.assertTrue(pd.isna(m.loc["2026-12-23", "raw"]))
 
     def test_gap_analysis_unknown_year_not_flagged(self):
         dates = {dt.date(2030, 1, 2), dt.date(2030, 1, 7)}

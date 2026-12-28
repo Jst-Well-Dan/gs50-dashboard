@@ -288,7 +288,7 @@ def check_a_consensus(root, data_day, a_expected):
 def check_hk_quote(root, data_day, hk_expected):
     files = _dated_files(os.path.join(root, "data", "hk"))
     rel = "data/hk/YYYYMMDD.csv"
-    name, cadence = "港股快照+日线派生（腾讯快照 / tushare hk_daily 主源）", "daily_trading_day"
+    name, cadence = "港股快照+日线派生（腾讯快照 / 腾讯 hkfqkline）", "daily_trading_day"
     exact = [f for f in files if data_day and f[1] == data_day]
     if not exact:
         latest = files[-1][1] if files else None
@@ -311,9 +311,6 @@ def check_hk_quote(root, data_day, hk_expected):
     if basis and any(b in ("approx", "chain") for b in basis):
         return _src("hk_quote", name, cadence, rel,
                     "degraded", day_date, "approx_basis", "当日港股产物含近似回补行（非当日真实快照）。", detail)
-    if hist_src and all(s.startswith("腾讯") for s in hist_src):
-        return _src("hk_quote", name, cadence, rel,
-                    "degraded", day_date, "fallback_channel", "日线主源未供数，退回腾讯兜底通道。", detail)
     if hk_expected and len(rows) < hk_expected:
         return _src("hk_quote", name, cadence, rel,
                     "degraded", day_date, "partial_coverage", "港股当日产物家数不齐。", detail)
@@ -355,7 +352,7 @@ def _read_hk_meta(root):
 def check_hk_kline(root, data_day, hk_expected, hk_codes=None):
     rel = "data/hk/kline.csv"
     path = os.path.join(root, "data", "hk", "kline.csv")
-    name, cadence = "港股日线收益长表（tushare hk_daily 主 / 腾讯兜底）", "daily_trading_day"
+    name, cadence = "港股日线收益长表（腾讯 hkfqkline）", "daily_trading_day"
     if not os.path.exists(path):
         return _src("hk_kline", name, cadence, rel,
                     "missing", None, "artifact_missing", "没有找到港股日线长表产物，归档页港股中位无源。")
