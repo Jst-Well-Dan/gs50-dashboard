@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-26T19:25:17+08:00",
+  "generated_at": "2026-12-28T17:04:12+08:00",
   "timezone": "Asia/Shanghai",
-  "data_day": "20261225",
-  "data_date": "2026-12-25",
-  "overall_status": "degraded",
-  "overall_reason": "部分源滞后、缺失或不可用：hk_quote=degraded。",
+  "data_day": "20261228",
+  "data_date": "2026-12-28",
+  "overall_status": "success",
+  "overall_reason": "关键与日频源齐至数据日；共识由缓存/快照供给（见各源 cached 明细）。",
   "sources": [
     {
       "id": "tdx_mkt_package",
@@ -13,12 +13,12 @@
       "refresh_cadence": "daily_trading_day",
       "artifact": "data/mkt/YYYYMMDD.csv",
       "status": "success",
-      "latest_data_date": "2026-12-25",
+      "latest_data_date": "2026-12-28",
       "reason_code": "ok",
       "reason": "数据日盘后包已落盘。",
       "detail": {
-        "file": "data/mkt/20261225.csv",
-        "rows": 5583
+        "file": "data/mkt/20261228.csv",
+        "rows": 5580
       }
     },
     {
@@ -27,7 +27,7 @@
       "refresh_cadence": "daily_trading_day",
       "artifact": "data/quote/YYYYMMDD.csv",
       "status": "success",
-      "latest_data_date": "2026-12-25",
+      "latest_data_date": "2026-12-28",
       "reason_code": "ok",
       "reason": "数据日快照已落盘。",
       "detail": {
@@ -36,8 +36,8 @@
           "tushare_daily_basic"
         ],
         "provenance": "产物未记录通道（腾讯当日快照 / tushare daily_basic 历史回补），无法从产物区分",
-        "file": "data/quote/20261225.csv",
-        "rows": 41
+        "file": "data/quote/20261228.csv",
+        "rows": 47
       }
     },
     {
@@ -46,7 +46,7 @@
       "refresh_cadence": "daily_trading_day",
       "artifact": "data/kline/daily.csv",
       "status": "success",
-      "latest_data_date": "2026-12-25",
+      "latest_data_date": "2026-12-28",
       "reason_code": "ok",
       "reason": "名单股日线齐至最新日期。",
       "detail": {
@@ -61,11 +61,11 @@
       "refresh_cadence": "weekly_refresh_cache_recompute",
       "artifact": "data/consensus/YYYYMMDD.csv",
       "status": "cached",
-      "latest_data_date": "2026-12-25",
+      "latest_data_date": "2026-12-28",
       "reason_code": "cache_fresh",
       "reason": "共识按数据日由周刷缓存重算并齐至最新日期；底层研报为周刷缓存，不是当日新拉。",
       "detail": {
-        "file": "data/consensus/20261225.csv",
+        "file": "data/consensus/20261228.csv",
         "rows": 41,
         "covered": 41,
         "expected": 41,
@@ -74,34 +74,33 @@
     },
     {
       "id": "hk_quote",
-      "name": "港股快照+日线派生（腾讯快照 / tushare hk_daily 主源）",
+      "name": "港股快照+日线派生（腾讯快照 / 腾讯 hkfqkline）",
       "refresh_cadence": "daily_trading_day",
       "artifact": "data/hk/YYYYMMDD.csv",
-      "status": "degraded",
-      "latest_data_date": "2026-12-25",
-      "reason_code": "fallback_channel",
-      "reason": "日线主源未供数，退回腾讯兜底通道。",
+      "status": "success",
+      "latest_data_date": "2026-12-28",
+      "reason_code": "ok",
+      "reason": "数据日港股产物已落盘且家数齐。",
       "detail": {
-        "file": "data/hk/20261225.csv",
+        "file": "data/hk/20261228.csv",
         "rows": 13,
         "expected": 13,
         "hist_src": [
-          "腾讯 hkfqkline",
-          "腾讯 hkfqkline + 当日快照"
+          "腾讯 hkfqkline"
         ],
         "basis": [],
         "hk_calendar_known": true,
-        "hk_trading_day": false,
+        "hk_trading_day": true,
         "hk_half_day": false
       }
     },
     {
       "id": "hk_kline",
-      "name": "港股日线收益长表（tushare hk_daily 主 / 腾讯兜底）",
+      "name": "港股日线收益长表（腾讯 hkfqkline）",
       "refresh_cadence": "daily_trading_day",
       "artifact": "data/hk/kline.csv",
       "status": "success",
-      "latest_data_date": "2026-12-24",
+      "latest_data_date": "2026-12-28",
       "reason_code": "ok",
       "reason": "港股日线齐至应有交易日（半日市计交易日，按港交所日历核；通道明细见 channels）。",
       "detail": {
@@ -110,8 +109,8 @@
         "codes_at_latest": 13,
         "codes_at_expected": 13,
         "expected_codes": 13,
-        "expected_last_trading_day": "2026-12-24",
-        "data_day_is_hk_trading_day": false,
+        "expected_last_trading_day": "2026-12-28",
+        "data_day_is_hk_trading_day": true,
         "calendar_known": true,
         "unknown_calendar_spans": false,
         "internal_gaps": 0,
@@ -125,7 +124,7 @@
         },
         "primary_failed_codes": [],
         "fallback_codes": [],
-        "meta_target_day": "20261225",
+        "meta_target_day": "20261228",
         "meta_mode": "incremental"
       }
     },
@@ -135,7 +134,7 @@
       "refresh_cadence": "daily_snapshot_slow_variable",
       "artifact": "data/hk_consensus/*.json",
       "status": "cached",
-      "latest_data_date": "2026-12-22",
+      "latest_data_date": "2026-12-26",
       "reason_code": "cache_fresh",
       "reason": "港股共识在 3 天新鲜窗内，由缓存/仓库快照供给（日更路径不联网拉 Yahoo）。",
       "detail": {
@@ -143,7 +142,7 @@
         "fresh_days": 3,
         "files": 13,
         "expected": 13,
-        "oldest_cons_date": "2026-12-22",
+        "oldest_cons_date": "2026-12-26",
         "fresh_within_window": 13
       }
     },
